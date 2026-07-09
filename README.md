@@ -278,9 +278,9 @@ layer is the genuine gap.** The audio/radio primitives are commodity — adopt, 
 | Project | License | Role for us |
 |---|---|---|
 | [atomic14/esp32-walkie-talkie](https://github.com/atomic14/esp32-walkie-talkie) | MIT | ESP-NOW transport + I2S capture/playback scaffold — phase-1 base |
-| [pschatzmann/arduino-audio-tools](https://github.com/pschatzmann/arduino-audio-tools) + [arduino-libopus](https://github.com/pschatzmann/arduino-libopus) | verify | Opus-over-ESP-NOW audio pipeline, off-the-shelf |
-| [tanakamasayuki/PCMFlow722](https://github.com/tanakamasayuki/PCMFlowG722) | verify | proven compressed voice over ESP-NOW (G.722, 20 ms frames) — framing ref / lighter-CPU option |
-| [sh123/esp32_opus_arduino](https://github.com/sh123/esp32_opus_arduino), [drowe67/codec2](https://github.com/drowe67/codec2) | GPL-2.0 / LGPL-2.1 | Opus & Codec2 ESP32 builds — see licensing note |
+| [pschatzmann/arduino-audio-tools](https://github.com/pschatzmann/arduino-audio-tools) + [arduino-libopus](https://github.com/pschatzmann/arduino-libopus) | GPL-3.0 / BSD (libopus) | Opus-over-ESP-NOW audio pipeline, off-the-shelf |
+| [tanakamasayuki/PCMFlow722](https://github.com/tanakamasayuki/PCMFlowG722) | MIT | proven compressed voice over ESP-NOW (G.722, 20 ms frames) — framing ref / lighter-CPU option |
+| [sh123/esp32_opus_arduino](https://github.com/sh123/esp32_opus_arduino), [drowe67/codec2](https://github.com/drowe67/codec2) | GPL-3.0 / LGPL-2.1 | Opus & Codec2 ESP32 builds |
 | [QMESH](https://hackaday.com/2021/06/06/qmesh-lora-mesh-networked-voice-communications/) | — | only TDMA/synchronized-flooding voice-mesh prior art (LoRa) — MAC design lessons |
 | [Meshtastic audio module](https://meshtastic.org/docs/configuration/module/audio/) | GPL | Codec2 over 2.4 GHz SX128x — codec/I2S integration reference |
 
@@ -297,10 +297,14 @@ with G.722/Codec2 as lighter fallbacks.
 **Collaboration over competition:** sh123 (ESP32 Codec2/Opus), Phil Schatzmann (audio-tools
 / Opus-over-ESP-NOW), Meshtastic audio + QMESH author (mesh-voice protocol lessons).
 
-**Licensing note.** Firmware is GPLv3. atomic14 (MIT) and libopus (BSD) compose cleanly;
-**sh123's code is GPL-2.0-only, incompatible with GPLv3** — isolate it as a separate
-component/process, reimplement, or reconsider the firmware license. Verify each dependency's
-license before vendoring.
+**Licensing note (verified).** Firmware is GPLv3, and every reuse candidate composes with it:
+atomic14 and PCMFlow722 are MIT, libopus is BSD, codec2 is LGPL-2.1 (linkable), and
+`arduino-audio-tools` + sh123 are GPL-3.0 (same license). `arduino-audio-tools` being
+GPL-3.0-only in fact *pins* the firmware to GPLv3. GPLv3's anti-tivoization + patent grant
+are desirable for open hardware (users can flash modified firmware on vendor boards). The
+only path to a permissive firmware license would be dropping `arduino-audio-tools` for a
+direct libopus (BSD) integration — not planned. Re-verify a dependency's license before
+vendoring it.
 
 ---
 
