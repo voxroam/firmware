@@ -39,7 +39,8 @@ is an open decision (see [RF platform](#rf-platform-trade-study)).
 | Group-comms MAC | **Locked (approach)** | Time-synchronized TDMA slots + hop-limited relay, *not* pure flooding |
 | Group formation | **Locked (approach)** | Binding phrase → hashed group UID → slot map + hop schedule + AES key |
 | Audio: AEC/AGC/NS | **Locked** | Mandatory. Not optional for a shared speaker+mic enclosure |
-| Voice codec | **Locked (approach)** | Low-bitrate wideband: Opus or LC3, ~16 kbps, 20 ms frames |
+| Voice codec | **Locked (approach)** | Opus ~16 kbps, 20 ms frames. G.722/Codec2 as lighter-CPU alternatives. LC3 dropped — no open ESP32 port |
+| Firmware base | **Locked (approach)** | Adopt existing audio/radio primitives (see [Prior art & reuse](#prior-art--reuse)); build only the coordination layer |
 | Platform-agnostic core | **Locked** | Portable core + bounded per-platform port (see [Porting layer](#porting-layer)) |
 | Licensing | **Locked** | GPLv3 firmware · CERN-OHL-S hardware · CC-BY-SA docs |
 | **RF platform / SoC** | **Open** | Trade study below; ESP32-S3 recommended default. Port design keeps this swappable |
@@ -266,6 +267,43 @@ open project won on price/openness/iteration but the incumbent kept the turnkey 
 
 ---
 
+## Prior art & reuse
+
+No maintained open-source project does the whole thing — a self-healing 2–8 node ESP-NOW
+voice mesh with a modern codec, conversational latency, and multi-talker mixing. Existing
+projects are flat broadcast / point-to-point over ESP-NOW (no routing), LoRa-based (too slow
+/ duty-cycle-limited for live duplex), or WiFi-infrastructure-dependent. **The coordination
+layer is the genuine gap.** The audio/radio primitives are commodity — adopt, don't rebuild.
+
+| Project | License | Role for us |
+|---|---|---|
+| [atomic14/esp32-walkie-talkie](https://github.com/atomic14/esp32-walkie-talkie) | MIT | ESP-NOW transport + I2S capture/playback scaffold — phase-1 base |
+| [pschatzmann/arduino-audio-tools](https://github.com/pschatzmann/arduino-audio-tools) + [arduino-libopus](https://github.com/pschatzmann/arduino-libopus) | verify | Opus-over-ESP-NOW audio pipeline, off-the-shelf |
+| [tanakamasayuki/PCMFlow722](https://github.com/tanakamasayuki/PCMFlowG722) | verify | proven compressed voice over ESP-NOW (G.722, 20 ms frames) — framing ref / lighter-CPU option |
+| [sh123/esp32_opus_arduino](https://github.com/sh123/esp32_opus_arduino), [drowe67/codec2](https://github.com/drowe67/codec2) | GPL-2.0 / LGPL-2.1 | Opus & Codec2 ESP32 builds — see licensing note |
+| [QMESH](https://hackaday.com/2021/06/06/qmesh-lora-mesh-networked-voice-communications/) | — | only TDMA/synchronized-flooding voice-mesh prior art (LoRa) — MAC design lessons |
+| [Meshtastic audio module](https://meshtastic.org/docs/configuration/module/audio/) | GPL | Codec2 over 2.4 GHz SX128x — codec/I2S integration reference |
+
+**What we build (the differentiation):** the mesh coordination layer — TDMA slotting /
+managed flooding over ESP-NOW, node join/leave + self-heal for 2–8 nodes, jitter buffer,
+multi-talker mixing — plus the dual-MCU split. None of this is open-sourced anywhere.
+
+**Confirms earlier calls:** LoRa for helmet voice is a dead end — the one open helmet
+project that tried it ([Helmet-Intercom-BLE-RF](https://github.com/itsprizrak/Helmet-Intercom-BLE-RF))
+failed on exactly that ("LoRa can't handle the audio streaming"). Opus at conversational
+latency is CPU-tight on ESP32, so audio/codec/AEC pins to one S3 core and mesh to the other,
+with G.722/Codec2 as lighter fallbacks.
+
+**Collaboration over competition:** sh123 (ESP32 Codec2/Opus), Phil Schatzmann (audio-tools
+/ Opus-over-ESP-NOW), Meshtastic audio + QMESH author (mesh-voice protocol lessons).
+
+**Licensing note.** Firmware is GPLv3. atomic14 (MIT) and libopus (BSD) compose cleanly;
+**sh123's code is GPL-2.0-only, incompatible with GPLv3** — isolate it as a separate
+component/process, reimplement, or reconsider the firmware license. Verify each dependency's
+license before vendoring.
+
+---
+
 ## Hardware
 
 BOM and pin mapping finalize once the platform is locked. The original draft's prototype
@@ -306,8 +344,9 @@ honestly rather than hiding them behind optimistic specs.
 
 ## Roadmap
 
-1. **Point-to-point** — two nodes, one bidirectional voice link. Prove codec + AEC + latency
-   before any mesh complexity.
+1. **Point-to-point** — two nodes, one bidirectional voice link. Adopt
+   atomic14/esp32-walkie-talkie (ESP-NOW + I2S) and pschatzmann/arduino-audio-tools (Opus)
+   as the base; prove codec + AEC + latency before any mesh complexity.
 2. **2–8 mesh** — TDMA slots + sync beacon + binding-phrase grouping; hop-limited relay.
 3. **Consumer link** — Bluetooth A2DP/HFP sink + GPIO priority ducking.
 4. **Tooling** — WebSerial flasher + configurator (set binding phrase in a browser, no
