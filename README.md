@@ -1,0 +1,333 @@
+# Open Mesh Intercom
+
+An open-source motorcycle helmet intercom: a small self-healing voice mesh (2–8 riders)
+with a separate consumer link for phone, music, and navigation audio.
+
+The commercial mesh intercoms (Cardo, Sena) are closed and mutually incompatible. This
+project is the open equivalent — the goal is the same relationship ExpressLRS has to TBS
+Crossfire in the RC world: an open, documented, hackable protocol and firmware that any
+builder or vendor can implement, competing on openness and interoperability rather than
+price.
+
+Status: **architecture / specification.** No firmware committed yet. The hardware platform
+is an open decision (see [RF platform](#rf-platform-trade-study)).
+
+---
+
+## Scope
+
+**In scope**
+- 2–8 node self-healing voice mesh, full-duplex, low latency (target < 50 ms one-way).
+- Independent consumer link: Bluetooth A2DP/HFP sink for phone call / music / GPS nav,
+  mixed into the local audio with priority ducking.
+- Acoustic echo cancellation, noise suppression, and automatic gain control in the helmet.
+- Private group formation from a shared passphrase.
+
+**Out of scope (non-goals)**
+- Large groups (> 8) or long-haul multi-hop range comparable to Cardo/Sena marketing
+  numbers. See [range-vs-bitrate](#hard-constraints).
+- Competing on retail price against mass-manufactured units.
+- Cross-compatibility with Cardo DMC or Sena Mesh (both closed proprietary protocols).
+
+---
+
+## Design decisions
+
+| Decision | Status | Choice |
+|---|---|---|
+| Rider scale | **Locked** | 2–8 nodes, self-healing |
+| Group-comms MAC | **Locked (approach)** | Time-synchronized TDMA slots + hop-limited relay, *not* pure flooding |
+| Group formation | **Locked (approach)** | Binding phrase → hashed group UID → slot map + hop schedule + AES key |
+| Audio: AEC/AGC/NS | **Locked** | Mandatory. Not optional for a shared speaker+mic enclosure |
+| Voice codec | **Locked (approach)** | Low-bitrate wideband: Opus or LC3, ~16 kbps, 20 ms frames |
+| Platform-agnostic core | **Locked** | Portable core + bounded per-platform port (see [Porting layer](#porting-layer)) |
+| Licensing | **Locked** | GPLv3 firmware · CERN-OHL-S hardware · CC-BY-SA docs |
+| **RF platform / SoC** | **Open** | Trade study below; ESP32-S3 recommended default. Port design keeps this swappable |
+| Consumer-link radio | **Open** | Follows platform choice (separate BT SoC, or second radio) |
+| AEC implementation | **Open** | Software (esp-sr) for prototype → dedicated hardware codec as the platform-agnostic endgame |
+
+---
+
+## System architecture
+
+### Two functional domains
+
+Every credible mesh intercom separates **group-comms transport** from the **consumer
+Bluetooth link**. Cardo DMC and Sena Mesh run a dedicated 2.4 GHz mesh radio that is
+independent of the Bluetooth chip handling phone/music/nav; Sena adds a second Bluetooth
+processor specifically so mesh voice and streamed audio run concurrently.
+
+Note the distinction from budget units: the Maxto M6s and similar "dual-chip" units use
+**two Bluetooth SoCs split by audio role** (link vs. media) — their "mesh" runs over
+Bluetooth and collapses past ~3–4 riders. That is *not* the architecture here. This
+project follows the premium pattern: a dedicated group-comms radio separate from the
+consumer link.
+
+```
+  ┌─────────────────────────┐        ┌──────────────────────────┐
+  │  Consumer-Link SoC       │        │  Mesh + Audio SoC         │
+  │  (Bluetooth A2DP/HFP)    │        │  (group-comms radio +     │
+  │                          │ prio.  │   voice DSP + mixer)      │
+  │  phone / music / nav ────┼──GPIO──┼─▶ duck intercom on nav/   │
+  │                          │ (LOW)  │   call event              │
+  └─────────────────────────┘        │                           │
+                                      │   I2S mic ──▶ AEC/AGC/NS  │
+                                      │              ──▶ encoder  │
+                                      │              ──▶ radio TX │
+                                      │   radio RX ──▶ decoder    │
+                                      │              ──▶ mixer    │
+                                      │              ──▶ I2S amp  │
+                                      └──────────────────────────┘
+```
+
+The GPIO priority line (active-LOW) is a hardware flag from the consumer SoC to the mesh
+SoC: "nav prompt / phone call active, duck the intercom now." It bypasses the audio path,
+so ducking is deterministic and low-latency. This part of the original draft is sound and
+is retained.
+
+### Audio path (the part missing from the original draft)
+
+Speaker and mic sit centimeters apart in a hard reverberant helmet shell. Without echo
+cancellation the far end hears itself, and full-duplex operation feeds back. This is not
+optional — every commercial unit runs a DSP echo/noise chain (Cardo "Natural Voice",
+Sena "Advanced Noise Control").
+
+```
+  mic ─▶ [AEC] ─▶ [noise suppression] ─▶ [AGC] ─▶ [VAD gate] ─▶ encoder ─▶ radio
+              ▲
+              └── reference: decoded far-end + local playback (available digitally on I2S)
+  radio ─▶ decoder ─▶ [jitter buffer] ─▶ [packet-loss concealment] ─▶ mixer ─▶ amp
+```
+
+The AEC reference signal is whatever is played to the speaker (far-end voice + ducked
+music/nav), available digitally at the I2S output — so software AEC is feasible on an SoC
+with DSP headroom, or offloaded to a dedicated audio-codec chip for best quality.
+
+---
+
+## RF platform trade study
+
+The radio/SoC is **not decided**. Requirement: 2–8 nodes, full-duplex, ~8–16 kbps per
+talker (symmetric), < 50 ms one-way, tens-to-few-hundred-meter helmet range, battery,
+open toolchain, DSP headroom for AEC.
+
+| Platform | Group-comms PHY | Usable rate | Many-to-many | On-chip AEC/codec | Cost | Openness | Fit |
+|---|---|---|---|---|---|---|---|
+| **ESP32-S3** | Wi-Fi / ESP-NOW | ~1 Mbps (256–512 kbps LR) | broadcast-native | esp-sr AFE (AEC+AGC+NS); SW Opus/LC3 | $2–4 | very open (Apache-2.0) | **Recommended default** |
+| Nordic nRF5340 | BLE LE Audio (LC3) / ESB 2 Mbps | LC3 std; ESB 2 Mbps | awkward (see below) | FPU+DSP; ref uses ext. codec | $5–7 | open (Zephyr/NCS) | Best audio quality |
+| SiLabs EFR32BG24 | proprietary 2.4 / LE Audio / BT Mesh | ~2 Mbps | proprietary/BT mesh | DSP + ML accel | $3–6 | source-available, small community | Strong silicon, weaker OSS mindshare |
+| Nordic nRF52840 | ESB 2 Mbps | 2 Mbps | ESB star (1+≤8) | M4F — tight for LC3+AEC | $4–5 | very open | Viable, CPU marginal |
+| Semtech SX1280 / LR1121 | LoRa / FLRC / GFSK | up to ~2 Mbps raw | none (bare transceiver) | none | $3–6 | open registers | **Control/sync sidechannel only** |
+
+### Why ESP32-S3 is the default (not "because it's ESP")
+
+It is the only low-cost option that bundles the radio, a dual-core DSP-capable CPU, **and a
+shipping echo-cancellation front-end** (`esp-sr` AFE: AEC + AGC + noise suppression), under
+a fully open Apache-2.0 SDK with the largest DIY community. ESP-NOW is broadcast-native, so
+every node hears every slot — the natural substrate for a TDMA voice mesh. ~1 Mbps is ample
+for 8 × 16 kbps streams.
+
+### Why not LoRa / the ELRS "LR" chip for voice
+
+ExpressLRS added the Semtech **LR1121** (dual-band) for band-selectable, redundant
+cross-band *control* links — not for throughput. LoRa CSS cannot carry real-time voice
+(seconds of airtime, half-duplex, duty-cycle limited). The SX1280's FLRC/GFSK modes have
+the raw bitrate (up to ~2 Mbps) but no multi-access MAC and no audio codec, so at helmet
+range they gain nothing over an integrated 2.4 GHz SoC. **Correct role for a Semtech LR
+chip in this project: an optional low-rate, long-range control/PTT/presence sidechannel
+(ELRS "Gemini" style), alongside the 2.4 GHz voice radio — never the voice carrier.**
+
+### Why not Auracast / LE Audio as the mesh
+
+LE Audio's LC3 codec and low-latency pipeline are attractive, but broadcast (Auracast/BIS)
+is one-way and unacknowledged, and connected streams (CIS) are a master-managed star. A
+single BLE radio cannot cleanly be a broadcast source *and* a synced sink to N other
+uncoordinated broadcasters at once. Symmetric many-to-many full-duplex for equal peers is
+not its model. LE Audio remains the right choice **if** audio-quality/standardization is
+prioritized over a true peer mesh — accepting a master-helmet star topology.
+
+---
+
+## Porting layer
+
+Goal: a **platform-independent core** and a **bounded per-platform port**, so exploring a
+different SoC later (e.g. ESP32-S3 → nRF5340) reimplements only the port backends — the
+protocol and audio-policy logic are untouched. This is the ExpressLRS target-abstraction
+idea applied as an architecture rule.
+
+**Platform-independent core** — no vendor SDK, no `#ifdef`:
+- TDMA scheduler + slot state machine
+- mesh routing: sequence-number dedup, TTL relay, listen-before-rebroadcast
+- frame (de)serialization
+- jitter buffer + packet-loss concealment
+- binding-phrase → group UID → slot map / FHSS schedule / AES key derivation
+- mixer + priority-duck policy
+
+**Bounded port** — the only per-platform surface:
+
+| Port | Responsibility | ESP32-S3 backend | nRF5340 backend |
+|---|---|---|---|
+| Radio | broadcast send/recv, channel/schedule | ESP-NOW | ESB / BLE |
+| Clock & slot timer | monotonic µs clock, slot tick | esp_timer / GPTimer | Zephyr timer / RTC |
+| Audio I/O | I2S capture / playback frames | I2S driver | I2S / nrfx |
+| Echo / noise / AGC | AEC + NS + AGC on a frame | esp-sr AFE (software) | external codec / DSP |
+| Config store | persist phrase / config | NVS | Zephyr settings |
+| GPIO | PTT button, LED, priority line | gpio driver | nrfx gpio |
+| Crypto / RNG | AES + entropy | mbedTLS / HW RNG | CryptoCell |
+
+**Honesty about the boundary.** Two ports are substantial per-platform work, not thin
+shims:
+1. **Echo/noise port** — `esp-sr` is ESP-only. nRF needs an external audio codec or a
+   different DSP library, so this is a real backend. This is the strongest argument for a
+   dedicated hardware AEC codec, which makes echo cancellation platform-independent (see
+   [Audio path](#audio-path-the-part-missing-from-the-original-draft)).
+2. **Clock/slot-timer port** — TDMA timing is latency-critical and may need per-platform
+   tuning even behind the interface.
+
+The protocol core itself is genuinely portable; these two ports are where a platform swap
+actually costs effort.
+
+---
+
+## MAC / protocol
+
+### TDMA slots, borrowed from ExpressLRS
+
+The multi-talker contention problem (several riders keying up on a shared half-duplex
+channel) is the core failure of naive flooding meshes. ExpressLRS solves the analogous
+problem with a **time-synchronized schedule** both ends derive from a shared seed. Applied
+here:
+
+- A master node emits a periodic **sync beacon**. Each node transmits voice only in its
+  assigned **slot**. Every node receives every slot (broadcast PHY). Result: collision-free,
+  bounded-latency, full-duplex for a fixed small roster.
+- **Hop-limited relay** extends reach to stragglers: a node rebroadcasts a packet with
+  `ttl > 0`, decrementing it, with sequence-number dedup and listen-before-rebroadcast
+  (the Meshtastic managed-flooding technique). TDMA for the core group; flooding only for
+  range extension.
+- Clock sync across nodes uses the beacon; ESP32 timers are adequate for millisecond slots.
+  Broadcasts are unacknowledged — rely on FEC + packet-loss concealment, not retransmit
+  (retransmit adds unbounded jitter to voice).
+
+### Group formation from a binding phrase
+
+Following ExpressLRS's binding-phrase model, but fixing its security gap:
+
+```
+passphrase ──▶ hash ──▶ group UID ──┬──▶ TDMA slot map
+                                     ├──▶ FHSS / channel schedule
+                                     └──▶ AES key   (ELRS uses the hash only for collision
+                                                      avoidance; here it also encrypts)
+```
+
+Riders join a private, encrypted group by typing the same phrase. No manual channel
+selection. Different phrase → different schedule → non-interfering coexisting groups.
+
+### Corrected voice frame
+
+The original draft used `opus_data[240]` — 240 bytes at 16 kbps is ~120 ms of audio per
+packet, which alone exceeds the latency budget the project is built around. Voice frames
+must be ~20 ms (~40–60 bytes). The frame also needs a hop-limit field, absent in the
+original, or relayed packets loop forever.
+
+```c
+typedef struct __attribute__((packed)) {
+    uint8_t  originator_id;   // transmitting node
+    uint32_t sequence_num;    // for dedup
+    uint8_t  ttl;             // hop limit — decrement per relay, drop at 0  (WAS MISSING)
+    uint8_t  payload_len;     // Opus/LC3 bytes following
+    uint8_t  opus_data[80];   // ~20 ms frame, not 120 ms  (WAS 240)
+} mesh_voice_packet_t;        // fits ESP-NOW 250-byte payload with headroom
+```
+
+(Exact field widths and framing are PHY-dependent and finalize when the platform is locked.)
+
+---
+
+## Competitive comparison
+
+| | Cardo Packtalk (DMC) | Sena Mesh (50S) | Maxto M6s / budget "mesh" | ExpressLRS (model, not a product) | This project (target) |
+|---|---|---|---|---|---|
+| Group-comms radio | dedicated 2.4 GHz mesh | dedicated 2.4 GHz mesh + dual BT | **Bluetooth** (no mesh radio) | 2.4 GHz LoRa/FLRC (control) | dedicated 2.4 GHz (ESP-NOW, proposed) |
+| Topology | self-healing, 15 riders | self-healing, 24 (group) | BT chain, ~3–4 real | TX↔RX star | self-healing, 2–8 |
+| Range bike-to-bike | ~1.6 km | ~2 km | ~100 m real (1000 m claimed) | km (control only) | tens–few hundred m |
+| Echo/noise DSP | yes (JBL DSP) | yes (Advanced Noise Control) | basic (CVC) | n/a | mandatory (esp-sr AFE / ext codec) |
+| Codec | wideband proprietary | proprietary | SBC/mSBC | n/a | Opus/LC3 ~16 kbps |
+| Openness | closed | closed | closed | **GPL, open** | **GPL / CERN-OHL-S, open** |
+| Interop | Cardo only | Sena only | none | universal | open documented protocol |
+| Price (single) | $290–460 | $199–339 | $43–90 | ~$20–40 hardware | DIY BOM |
+
+**Where this project can win:** openness, an interoperable documented protocol (no
+commercial vendor offers this), repairability (standard replaceable cells vs. glued
+500 mAh), firmware updatability, and real self-healing routing. **Where it cannot:** unit
+price, retail polish, out-of-box support, and certified reliability. Budget honesty about
+that split is a project principle — see the ExpressLRS-vs-Crossfire precedent, where the
+open project won on price/openness/iteration but the incumbent kept the turnkey experience.
+
+---
+
+## Hardware
+
+BOM and pin mapping finalize once the platform is locked. The original draft's prototype
+choices are reasonable for an ESP32-S3 build:
+
+- **Mic:** INMP441 (I2S MEMS)
+- **Amp:** MAX98357A (I2S class-D)
+- **Consumer link:** separate Bluetooth SoC (e.g. ESP32-WROOM) as A2DP/HFP sink
+- **Priority signalling:** single active-LOW GPIO, consumer SoC → mesh SoC
+- **Battery:** replaceable standard LiPo / 18650 — a repairability differentiator, not a
+  glued cell
+
+An optional dedicated audio-codec/AEC chip (mirroring Cardo/Sena) is the path to best audio
+quality if software AEC on the main SoC proves insufficient.
+
+---
+
+## Licensing & regulatory
+
+- **Firmware:** GPLv3
+- **Hardware** (schematics, PCB, board definitions): CERN-OHL-S
+- **Docs, STL enclosures:** CC-BY-SA
+- **Project name/brand:** trademark held by the project entity (the ExpressLRS model:
+  code is open, the official mark is controlled to keep "official" builds identifiable).
+
+**Regulatory reality — read before distributing hardware.** A 2.4 GHz transmitter you
+build for yourself is one thing; hardware or assembled units you *distribute* fall under
+FCC Part 15 (US) / RED CE (EU) and require testing/certification. An open project ships
+firmware and designs, not certified radios — builders are responsible for compliance in
+their jurisdiction. `WIFI_PROTOCOL_LR` and any custom PHY/power settings have regulatory
+implications.
+
+**Safety.** This is rider safety equipment. Audio failure modes (feedback, dropout,
+latency spikes) are a distraction hazard. No warranty; document known failure modes
+honestly rather than hiding them behind optimistic specs.
+
+---
+
+## Roadmap
+
+1. **Point-to-point** — two nodes, one bidirectional voice link. Prove codec + AEC + latency
+   before any mesh complexity.
+2. **2–8 mesh** — TDMA slots + sync beacon + binding-phrase grouping; hop-limited relay.
+3. **Consumer link** — Bluetooth A2DP/HFP sink + GPIO priority ducking.
+4. **Tooling** — WebSerial flasher + configurator (set binding phrase in a browser, no
+   toolchain), following the ExpressLRS adoption model.
+5. **Hardware ecosystem** — JSON board/target definitions so one firmware runs across DIY
+   builds and, eventually, vendor boards.
+
+---
+
+## Repository structure (planned)
+
+```
+firmware/
+  mesh-node/            # group-comms radio + voice DSP + mixer + TDMA MAC
+  consumer-link/        # Bluetooth A2DP/HFP sink + priority signalling
+targets/                # JSON board definitions (MCU, radio, codec, pin maps)
+hardware/
+  schematics/           # KiCad + PDF
+  enclosure/            # STL helmet mounts
+tools/
+  web-flasher/          # WebSerial flash + binding-phrase config
+docs/
+```
