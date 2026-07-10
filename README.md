@@ -36,7 +36,8 @@ is an open decision (see [RF platform](#rf-platform-trade-study)).
 | Decision | Status | Choice |
 |---|---|---|
 | Rider scale | **Locked** | 2–8 nodes, self-healing |
-| Group-comms MAC | **Locked (approach)** | Time-synchronized TDMA slots + hop-limited relay, *not* pure flooding |
+| Group-comms MAC | **Locked** | **Full self-healing TDMA + hop-limited relay mesh — the primary goal**, *not* pure flooding |
+| Build sequencing | **Locked** | Incremental bring-up toward the mesh. Contention is **not** shipped as a product — a minimal broadcast link is retained only as bring-up scaffolding (step 0). No fixed deadline; optimize for reaching the hard target + sustaining momentum. See [Build sequencing](#build-sequencing-incremental-bring-up-toward-the-mesh) |
 | Group formation | **Locked (approach)** | Binding phrase → hashed group UID → slot map + hop schedule + AES key |
 | Audio: AEC/AGC/NS | **Locked** | Mandatory. Not optional for a shared speaker+mic enclosure |
 | Voice codec | **Locked (approach)** | Opus ~16 kbps, 20 ms frames. G.722/Codec2 as lighter-CPU alternatives. LC3 dropped — no open ESP32 port |
@@ -192,6 +193,44 @@ actually costs effort.
 
 ## MAC / protocol
 
+### Build sequencing: incremental bring-up toward the mesh
+
+The full self-healing TDMA + relay mesh (below) is the **primary goal**, not a deferred
+phase. There is **no fixed deadline** (hobby project), so the plan optimizes for *reaching the
+hard target and sustaining momentum*, not early delivery of a lesser product.
+
+**Contention is not shipped as a product.** A minimal broadcast voice link is retained only
+as **bring-up scaffolding** — it is step 0 of the mesh itself (voice frames must flow before
+they can be scheduled into slots), so it is not hardened or polished.
+
+**Most foundational work is shared and reused by the mesh regardless of MAC** — audio
+pipeline, AEC, jitter buffer + concealment, crypto/auth, provisioning, HAL/ports, and the
+host simulation harness. The only throwaway would be *robust contention scheduling*, which is
+skipped.
+
+Bring-up order, by risk (get something working early; leave silicon-only unknowns for last):
+
+1. **Minimal 2-node broadcast voice link** — proves the audio path and validates **AEC +
+   concealment** early, independent of mesh complexity. Start **half-duplex PTT** (sidesteps
+   the same-shell echo loop — the PTT button's dev-primary role), then add AEC to unlock
+   full-duplex open-mic. Milestone: a **usable rider↔passenger intercom** (0.5 m, best-case
+   RF — reliable), on dev-board/breadboard hardware. A real, rideable result.
+2. **Mesh coordination in the host simulator, in parallel** — clock sync first (everything
+   stands on it), then slots, then self-heal; stress-tested with simulated node drops and
+   beacon-master failover. No hardware; the research-grade parts iterate cheaply.
+3. **Merge** — port the sim-validated coordination onto the working audio substrate.
+4. **Hardware-only unknowns last** — soft-TDMA jitter on ESP-NOW, real-time CPU budget with
+   audio + AEC + mesh on both S3 cores. Sim cannot answer these; hardware must.
+
+This is not "phase 1 product then phase 2 product" — it is the natural incremental bring-up
+of the mesh itself. The mesh is the only deliverable; the steps are engineering milestones.
+
+> **Note on the near-term personal use case** (2–3 bikes, ≤3 talkers, close-proximity city):
+> contention alone would technically suffice for it, and relay/self-heal buys little at that
+> scale. The mesh is pursued because it is the project's reason to exist (open, interoperable
+> mesh on budget hardware), not because this rider's own rides require it. That is a
+> deliberate, eyes-open choice — recorded so it is not mistaken for over-engineering.
+
 ### TDMA slots, borrowed from ExpressLRS
 
 The multi-talker contention problem (several riders keying up on a shared half-duplex
@@ -223,6 +262,16 @@ passphrase ──▶ hash ──▶ group UID ──┬──▶ TDMA slot map
 
 Riders join a private, encrypted group by typing the same phrase. No manual channel
 selection. Different phrase → different schedule → non-interfering coexisting groups.
+
+The key derived here is primarily an **authentication / admission-control** mechanism (the
+protocol is public, so the shared secret is what keeps strangers from injecting audio),
+with confidentiality as a secondary benefit. Threat model and crypto construction:
+`security.md`.
+
+The phrase is entered over a **SoftAP captive portal** (ELRS-style), triggered by a
+deliberate **long-press of the PTT button** — no app or cable. Manual-only (no auto-timeout
+into config, unlike ELRS's 1:1 model, since "no peers yet" is a normal mesh transient). See
+`security.md` → Provisioning.
 
 ### Corrected voice frame
 
