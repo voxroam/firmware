@@ -1,0 +1,41 @@
+#
+# Host build for the portable core — runs on a laptop, no ESP32 required.
+#
+# This is deliberately SEPARATE from the eventual ESP-IDF device build (which will wrap
+# ../core as an IDF component under ../mesh-node). The same core/ sources feed both; only
+# the platform/ backends differ.
+#
+#   cmake -S firmware/host -B firmware/host/build -G Ninja
+#   cmake --build firmware/host/build
+#   ctest --test-dir firmware/host/build --output-on-failure
+#
+cmake_minimum_required(VERSION 3.20)
+project(omi_host C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug)
+endif()
+
+enable_testing()
+
+set(CORE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+set(TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tests)
+
+add_library(omi_core STATIC
+    ${CORE_DIR}/src/voice_frame.c
+    ${CORE_DIR}/src/dedup.c
+)
+target_include_directories(omi_core PUBLIC ${CORE_DIR}/include)
+target_compile_options(omi_core PRIVATE -Wall -Wextra -Werror)
+
+# Unit tests — dependency-free; each returns non-zero on failure.
+set(OMI_TESTS voice_frame dedup)
+foreach(t ${OMI_TESTS})
+    add_executable(test_${t} ${TESTS_DIR}/test_${t}.c)
+    target_link_libraries(test_${t} PRIVATE omi_core)
+    target_include_directories(test_${t} PRIVATE ${TESTS_DIR})
+    target_compile_options(test_${t} PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME ${t} COMMAND test_${t})
+endforeach()
