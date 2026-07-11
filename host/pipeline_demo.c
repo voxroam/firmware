@@ -17,6 +17,7 @@
 #include "omi/voice_frame.h"
 #include "omi/dedup.h"
 #include "omi/jitter_buffer.h"
+#include "omi/crypto.h"
 #include "wav.h"
 
 #include <stdio.h>
@@ -119,7 +120,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* Encode + frame every 20 ms block (zero-pad the tail). */
+    omi_group group;
+    if (omi_group_derive("open-mesh-demo", 14, &group) != 0) {
+        fprintf(stderr, "error: group key derivation failed\n");
+        return 1;
+    }
+
+    /* Encode, seal, and frame every 20 ms block (zero-pad the tail). Opus output is capped so
+     * ciphertext + tag still fits the voice payload budget. */
     int16_t frame[OMI_FRAME_SAMPLES];
     for (size_t f = 0; f < num_frames; f++) {
         size_t off = f * OMI_FRAME_SAMPLES;
@@ -129,10 +137,17 @@ int main(int argc, char **argv)
             memset(frame + have, 0, (OMI_FRAME_SAMPLES - have) * sizeof(int16_t));
         }
 
-        uint8_t payload[OMI_VOICE_MAX_PAYLOAD];
-        int bytes = omi_opus_encode(enc, frame, payload, sizeof(payload));
+        uint8_t opus[OMI_VOICE_MAX_PAYLOAD];
+        int bytes = omi_opus_encode(enc, frame, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES);
         if (bytes < 0) {
             fprintf(stderr, "error: encode failed at frame %zu\n", f);
+            return 1;
+        }
+
+        uint8_t sealed[OMI_VOICE_MAX_PAYLOAD];
+        int slen = omi_crypto_seal(&group, 1, (uint32_t)f, opus, (size_t)bytes, sealed, sizeof(sealed));
+        if (slen < 0) {
+            fprintf(stderr, "error: seal failed at frame %zu\n", f);
             return 1;
         }
 
@@ -141,8 +156,8 @@ int main(int argc, char **argv)
         vf.originator_id = 1;
         vf.sequence_num  = (uint32_t)f;
         vf.ttl           = 1;
-        vf.payload_len   = (uint8_t)bytes;
-        memcpy(vf.payload, payload, (size_t)bytes);
+        vf.payload_len   = (uint8_t)slen;
+        memcpy(vf.payload, sealed, (size_t)slen);
 
         pkts[f].seq = (uint32_t)f;
         int w = omi_voice_frame_encode(&vf, pkts[f].wire, sizeof(pkts[f].wire));
@@ -170,7 +185,7 @@ int main(int argc, char **argv)
     /* Interleave receive and playout: playout lags arrivals by START_DEPTH frames so the
      * jitter window slides forward with next_seq (push-all-then-drain would overflow it). */
     const size_t START_DEPTH = 4;
-    size_t sent = num_frames, dropped = 0, duplicates = 0;
+    size_t sent = num_frames, dropped = 0, duplicates = 0, auth_fail = 0;
     size_t played = 0, concealed = 0, out_samples = 0;
 
     for (size_t i = 0; i < num_frames; i++) {
@@ -179,8 +194,13 @@ int main(int argc, char **argv)
         } else {
             omi_voice_frame rx;
             if (omi_voice_frame_decode(pkts[i].wire, (size_t)pkts[i].wire_len, &rx) == 0) {
-                if (omi_dedup_accept(&dedup, rx.originator_id, rx.sequence_num)) {
-                    omi_jitter_push(&jb, rx.sequence_num, rx.payload, rx.payload_len);
+                uint8_t plain[OMI_VOICE_MAX_PAYLOAD];
+                int plen = omi_crypto_open(&group, rx.originator_id, rx.sequence_num,
+                                           rx.payload, rx.payload_len, plain, sizeof(plain));
+                if (plen < 0) {
+                    auth_fail++;  /* dropped AND counted — never accepted unverified */
+                } else if (omi_dedup_accept(&dedup, rx.originator_id, rx.sequence_num)) {
+                    omi_jitter_push(&jb, rx.sequence_num, plain, (uint8_t)plen);
                 } else {
                     duplicates++;
                 }
@@ -210,6 +230,7 @@ int main(int argc, char **argv)
     printf("pipeline: %zu frames (%zu ms of audio @ 20 ms/frame)\n", num_frames, num_frames * 20);
     printf("  channel : %zu sent, %zu dropped (%.0f%% loss), %zu duplicates\n",
            sent, dropped, 100.0 * (double)dropped / (double)sent, duplicates);
+    printf("  crypto  : AES-CCM seal/open per frame, %zu auth failures\n", auth_fail);
     printf("  playout : %zu decoded, %zu concealed (PLC)\n", played, concealed);
     printf("  output  : %zu samples -> %s\n", out_samples, out_path);
 

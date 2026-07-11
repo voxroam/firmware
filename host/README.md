@@ -9,10 +9,10 @@ sequencing.
 Installed via Homebrew / Xcode Command Line Tools:
 
 - clang, CMake ≥ 3.20, Ninja
-- pkg-config, libopus (for the audio pipeline, added in the next increment)
+- pkg-config, libopus (audio), mbedtls 4.x / PSA Crypto (auth + encryption)
 
 ```
-brew install cmake ninja pkg-config opus
+brew install cmake ninja pkg-config opus mbedtls
 xcode-select --install   # if clang is missing
 ```
 
@@ -31,13 +31,20 @@ ctest --test-dir firmware/host/build --output-on-failure
 | Port interfaces (HAL) | `core/include/omi/ports.h` | — (interface only) | backends do |
 | Voice frame wire format | `core/src/voice_frame.c` | ✅ `test_voice_frame` | no |
 | Sequence dedup / anti-replay | `core/src/dedup.c` | ✅ `test_dedup` | no |
+| Opus codec + PLC | `core/src/opus_codec.c` | ✅ `test_opus_codec` | no |
+| Jitter buffer | `core/src/jitter_buffer.c` | ✅ `test_jitter_buffer` | no |
+| Group key + AEAD (PSA) | `core/src/crypto.c` | ✅ `test_crypto` | no |
+| WAV I/O | `host/wav.c` | — (host only) | no |
+| End-to-end pipeline demo | `host/pipeline_demo.c` | run it, listen | no |
+
+Run the demo: `./firmware/host/build/pipeline_demo [in.wav] [out.wav]` (16 kHz mono WAV; no
+input = 2 s tone). It runs encode → seal → lossy channel → open → dedup → jitter →
+decode/conceal → WAV, with reproducible loss.
 
 ## Next increments (host, still no hardware)
 
-- Opus encode/decode wired to `libopus`, jitter buffer, packet-loss concealment
-- WAV audio port + in-memory sim radio port → run a clip through
-  encode → framing → lossy channel → decode → conceal → WAV out, and listen
-- Group formation (phrase → UID → AES key) + AEAD, via mbedTLS on host
+- Multi-node mesh simulator (the full-mesh R&D track): clock sync → slots → self-heal,
+  stress-tested with node drops and beacon failover — reuses the channel sim.
 
 The ESP32-S3 backends (ESP-NOW, I2S, esp-sr AEC, esp_timer) come when boards arrive; they
 implement the same `ports.h` interfaces.
