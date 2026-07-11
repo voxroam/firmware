@@ -16,6 +16,9 @@ int omi_beacon_encode(const omi_beacon *b, uint8_t *buf, size_t cap)
     for (int i = 0; i < 8; i++) {
         buf[5 + i] = (uint8_t)((b->master_time_us >> (8 * i)) & 0xFFu);
     }
+    for (int i = 0; i < OMI_MAX_SLOTS; i++) {
+        buf[13 + i] = b->slot_owner[i];
+    }
     return (int)OMI_BEACON_WIRE_LEN;
 }
 
@@ -41,6 +44,10 @@ int omi_beacon_decode(const uint8_t *buf, size_t len, omi_beacon *out)
         t |= (uint64_t)buf[5 + i] << (8 * i);
     }
     out->master_time_us = t;
+
+    for (int i = 0; i < OMI_MAX_SLOTS; i++) {
+        out->slot_owner[i] = buf[13 + i];
+    }
 
     return 0;
 }

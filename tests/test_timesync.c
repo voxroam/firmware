@@ -4,7 +4,12 @@
 
 static void test_beacon_roundtrip(void)
 {
-    omi_beacon b = { .master_id = 2, .epoch = 7, .master_time_us = 0x0102030405060708ull };
+    omi_beacon b = {
+        .master_id = 2,
+        .epoch = 7,
+        .master_time_us = 0x0102030405060708ull,
+        .slot_owner = { 2, 3, 0, 5, 0, 0, 0, 0 },
+    };
     uint8_t wire[OMI_BEACON_WIRE_LEN];
     CHECK(omi_beacon_encode(&b, wire, sizeof(wire)) == (int)OMI_BEACON_WIRE_LEN);
 
@@ -13,6 +18,9 @@ static void test_beacon_roundtrip(void)
     CHECK(out.master_id == b.master_id);
     CHECK(out.epoch == b.epoch);
     CHECK(out.master_time_us == b.master_time_us);
+    for (int i = 0; i < OMI_MAX_SLOTS; i++) {
+        CHECK(out.slot_owner[i] == b.slot_owner[i]);
+    }
 
     CHECK(omi_beacon_decode(wire, 5, &out) == -2);  /* short buffer rejected */
 }

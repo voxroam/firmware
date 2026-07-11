@@ -36,6 +36,7 @@ ctest --test-dir firmware/host/build --output-on-failure
 | Group key + AEAD (PSA) | `core/src/crypto.c` | ✅ `test_crypto` | no |
 | Sync beacon format | `core/src/beacon.c` | ✅ `test_timesync` | no |
 | Clock discipline (EMA) | `core/src/timesync.c` | ✅ `test_timesync` | no |
+| TDMA slot map (master-arbitrated) | `core/src/slotmap.c` | ✅ `test_slotmap` | no |
 | WAV I/O | `host/wav.c` | — (host only) | no |
 | End-to-end pipeline demo | `host/pipeline_demo.c` | run it, listen | no |
 | Multi-node mesh simulator | `host/mesh_sim.c` | ✅ ctest `mesh_sim` | no |
@@ -48,10 +49,9 @@ Run the demos:
 
 ## Next increments (full-mesh R&D track, host, still no hardware)
 
-Clock sync is landed (step 1). On the same simulator:
-- **Slot claiming** — occupancy bitmap in the beacon; nodes claim/defend a TDMA slot.
-- **Self-heal** — master-failover election (lowest UID takes over), clock holdover across the
-  gap, node drop/rejoin.
+Clock sync (step 1) and slot claiming (step 2) are landed. Remaining on the simulator:
+- **Self-heal (step 3)** — master-failover election (lowest present UID takes over), clock
+  holdover across the gap, node drop/rejoin. The crown-jewel, highest-risk piece.
 
 The ESP32-S3 backends (ESP-NOW, I2S, esp-sr AEC, esp_timer) come when boards arrive; they
 implement the same `ports.h` interfaces.
