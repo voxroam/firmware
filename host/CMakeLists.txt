@@ -34,13 +34,15 @@ add_library(omi_core STATIC
     ${CORE_DIR}/src/jitter_buffer.c
     ${CORE_DIR}/src/opus_codec.c
     ${CORE_DIR}/src/crypto.c
+    ${CORE_DIR}/src/beacon.c
+    ${CORE_DIR}/src/timesync.c
 )
 target_include_directories(omi_core PUBLIC ${CORE_DIR}/include)
 target_link_libraries(omi_core PUBLIC PkgConfig::OPUS PkgConfig::MBEDCRYPTO)
 target_compile_options(omi_core PRIVATE -Wall -Wextra -Werror)
 
 # Unit tests — each returns non-zero on failure.
-set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec crypto)
+set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec crypto timesync)
 foreach(t ${OMI_TESTS})
     add_executable(test_${t} ${TESTS_DIR}/test_${t}.c)
     target_link_libraries(test_${t} PRIVATE omi_core)
@@ -58,3 +60,10 @@ add_executable(pipeline_demo
 target_include_directories(pipeline_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pipeline_demo PRIVATE omi_core m)
 target_compile_options(pipeline_demo PRIVATE -Wall -Wextra -Werror)
+
+# Multi-node mesh simulator — clock sync. Also a regression check (exits non-zero if the
+# residual sync error exceeds the bound).
+add_executable(mesh_sim ${CMAKE_CURRENT_SOURCE_DIR}/mesh_sim.c)
+target_link_libraries(mesh_sim PRIVATE omi_core)
+target_compile_options(mesh_sim PRIVATE -Wall -Wextra -Werror)
+add_test(NAME mesh_sim COMMAND mesh_sim)

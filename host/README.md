@@ -34,17 +34,24 @@ ctest --test-dir firmware/host/build --output-on-failure
 | Opus codec + PLC | `core/src/opus_codec.c` | ✅ `test_opus_codec` | no |
 | Jitter buffer | `core/src/jitter_buffer.c` | ✅ `test_jitter_buffer` | no |
 | Group key + AEAD (PSA) | `core/src/crypto.c` | ✅ `test_crypto` | no |
+| Sync beacon format | `core/src/beacon.c` | ✅ `test_timesync` | no |
+| Clock discipline (EMA) | `core/src/timesync.c` | ✅ `test_timesync` | no |
 | WAV I/O | `host/wav.c` | — (host only) | no |
 | End-to-end pipeline demo | `host/pipeline_demo.c` | run it, listen | no |
+| Multi-node mesh simulator | `host/mesh_sim.c` | ✅ ctest `mesh_sim` | no |
 
-Run the demo: `./firmware/host/build/pipeline_demo [in.wav] [out.wav]` (16 kHz mono WAV; no
-input = 2 s tone). It runs encode → seal → lossy channel → open → dedup → jitter →
-decode/conceal → WAV, with reproducible loss.
+Run the demos:
+- `./firmware/host/build/pipeline_demo [in.wav] [out.wav]` — voice path (16 kHz mono WAV; no
+  input = 2 s tone): encode → seal → lossy channel → open → dedup → jitter → decode/conceal.
+- `./firmware/host/build/mesh_sim` — clock-sync convergence across N drifting nodes under
+  beacon loss + jitter; prints residual error and passes/fails a bound.
 
-## Next increments (host, still no hardware)
+## Next increments (full-mesh R&D track, host, still no hardware)
 
-- Multi-node mesh simulator (the full-mesh R&D track): clock sync → slots → self-heal,
-  stress-tested with node drops and beacon failover — reuses the channel sim.
+Clock sync is landed (step 1). On the same simulator:
+- **Slot claiming** — occupancy bitmap in the beacon; nodes claim/defend a TDMA slot.
+- **Self-heal** — master-failover election (lowest UID takes over), clock holdover across the
+  gap, node drop/rejoin.
 
 The ESP32-S3 backends (ESP-NOW, I2S, esp-sr AEC, esp_timer) come when boards arrive; they
 implement the same `ports.h` interfaces.
