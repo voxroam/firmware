@@ -8,6 +8,7 @@
 #   cmake -S firmware/host -B firmware/host/build -G Ninja
 #   cmake --build firmware/host/build
 #   ctest --test-dir firmware/host/build --output-on-failure
+#   ./firmware/host/build/pipeline_demo [in.wav] [out.wav]
 #
 cmake_minimum_required(VERSION 3.20)
 project(omi_host C)
@@ -20,18 +21,24 @@ endif()
 
 enable_testing()
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
+
 set(CORE_DIR  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 set(TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../tests)
 
 add_library(omi_core STATIC
     ${CORE_DIR}/src/voice_frame.c
     ${CORE_DIR}/src/dedup.c
+    ${CORE_DIR}/src/jitter_buffer.c
+    ${CORE_DIR}/src/opus_codec.c
 )
 target_include_directories(omi_core PUBLIC ${CORE_DIR}/include)
+target_link_libraries(omi_core PUBLIC PkgConfig::OPUS)
 target_compile_options(omi_core PRIVATE -Wall -Wextra -Werror)
 
-# Unit tests — dependency-free; each returns non-zero on failure.
-set(OMI_TESTS voice_frame dedup)
+# Unit tests — each returns non-zero on failure.
+set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec)
 foreach(t ${OMI_TESTS})
     add_executable(test_${t} ${TESTS_DIR}/test_${t}.c)
     target_link_libraries(test_${t} PRIVATE omi_core)
@@ -39,3 +46,13 @@ foreach(t ${OMI_TESTS})
     target_compile_options(test_${t} PRIVATE -Wall -Wextra -Werror)
     add_test(NAME ${t} COMMAND test_${t})
 endforeach()
+target_link_libraries(test_opus_codec PRIVATE m)  # sin() in the tone generator
+
+# End-to-end pipeline demo (host-only WAV + channel sim + core pipeline).
+add_executable(pipeline_demo
+    ${CMAKE_CURRENT_SOURCE_DIR}/pipeline_demo.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/wav.c
+)
+target_include_directories(pipeline_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(pipeline_demo PRIVATE omi_core m)
+target_compile_options(pipeline_demo PRIVATE -Wall -Wextra -Werror)
