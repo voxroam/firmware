@@ -68,10 +68,14 @@ independent of the Bluetooth chip handling phone/music/nav; Sena adds a second B
 processor specifically so mesh voice and streamed audio run concurrently.
 
 Note the distinction from budget units: the Maxto M6s and similar "dual-chip" units use
-**two Bluetooth SoCs split by audio role** (link vs. media) — their "mesh" runs over
-Bluetooth and collapses past ~3–4 riders. That is *not* the architecture here. This
-project follows the premium pattern: a dedicated group-comms radio separate from the
-consumer link.
+**two Bluetooth SoCs split by audio role** (link vs. media) — confirmed for the M6s (dual
+Qualcomm BT 5.0). Their "mesh" runs **over Bluetooth**, with no dedicated mesh radio. That
+architecture — BT group vs. a dedicated mesh radio — is the real, verifiable distinction from
+this project, which follows the premium pattern (a dedicated group-comms radio separate from
+the consumer link). We deliberately do **not** claim a specific "collapses past N riders"
+figure for them: that failure mode is plausible for Bluetooth groups but we found no credible
+independent test to cite, and inflating a competitor's weakness would violate the same
+honesty rule we apply to our own numbers.
 
 ```
   ┌─────────────────────────┐        ┌──────────────────────────┐
@@ -306,9 +310,9 @@ typedef struct __attribute__((packed)) {
 
 | | Cardo Packtalk (DMC) | Sena Mesh (50S) | Maxto M6s / budget "mesh" | ExpressLRS (model, not a product) | This project (target) |
 |---|---|---|---|---|---|
-| Group-comms radio | dedicated 2.4 GHz mesh | dedicated 2.4 GHz mesh + dual BT | **Bluetooth** (no mesh radio) | 2.4 GHz LoRa/FLRC (control) | dedicated 2.4 GHz (ESP-NOW, proposed) |
-| Topology | self-healing, 15 riders | self-healing, 24 (group) | BT chain, ~3–4 real | TX↔RX star | self-healing, 2–8 |
-| Range bike-to-bike | ~1.6 km | ~2 km | ~100 m real (1000 m claimed) | km (control only) | tens–few hundred m |
+| Group-comms radio | dedicated 2.4 GHz mesh | dedicated 2.4 GHz mesh + dual BT | **Bluetooth** group, dual BT 5.0 (no mesh radio) | 2.4 GHz LoRa/FLRC (control) | dedicated 2.4 GHz (ESP-NOW, proposed) |
+| Topology | self-healing, 15 riders | self-healing, 24 (group) | mesh-over-BT; self-heal/ceiling unverified | TX↔RX star | self-healing, 2–8 |
+| Range bike-to-bike | ~1.6 km | ~2 km | 1000 m claimed (real-world unverified) | km (control only) | tens–few hundred m |
 | Echo/noise DSP | yes (JBL DSP) | yes (Advanced Noise Control) | basic (CVC) | n/a | mandatory (esp-sr AFE / ext codec) |
 | Codec | wideband proprietary | proprietary | SBC/mSBC | n/a | Opus/LC3 ~16 kbps |
 | Openness | closed | closed | closed | **GPL, open** | **GPL / CERN-OHL-S, open** |
