@@ -43,7 +43,7 @@ target_link_libraries(omi_core PUBLIC PkgConfig::OPUS PkgConfig::MBEDCRYPTO)
 target_compile_options(omi_core PRIVATE -Wall -Wextra -Werror)
 
 # Unit tests — each returns non-zero on failure.
-set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec crypto timesync slotmap)
+set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec crypto timesync slotmap election)
 foreach(t ${OMI_TESTS})
     add_executable(test_${t} ${TESTS_DIR}/test_${t}.c)
     target_link_libraries(test_${t} PRIVATE omi_core)
