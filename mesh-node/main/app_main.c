@@ -15,6 +15,7 @@
 
 #include "omi/ports.h"
 #include "omi/timesync.h"
+#include "omi/crypto.h"
 #include "omi_port_esp32s3.h"
 #include "provisioning.h"
 
@@ -63,7 +64,14 @@ void app_main(void)
     char phrase[160];
     int plen = omi_prov_load_phrase(phrase, sizeof(phrase));
     ESP_LOGI(TAG, "configured: binding phrase loaded (%d chars)", plen);
-    /* TODO: omi_group_derive(phrase, plen, &group) once crypto.c is in the on-target build. */
+
+    /* Derive the group identity + key from the phrase (PSA PBKDF2 + AES-CCM). */
+    omi_group group;
+    if (plen > 0 && omi_group_derive(phrase, (size_t)plen, &group) == 0) {
+        ESP_LOGI(TAG, "group derived: uid=0x%08X", (unsigned)group.uid);
+    } else {
+        ESP_LOGE(TAG, "group key derivation failed");
+    }
 
     /* Real port (esp_timer); confirms a platform backend links and runs. */
     omi_clock_port clk = omi_esp32s3_clock();

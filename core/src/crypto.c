@@ -3,6 +3,18 @@
 #include <psa/crypto.h>
 #include <string.h>
 
+/* Fail the build loudly if the PSA algorithms this module needs aren't compiled in. Turns a
+ * runtime PSA_ERROR_NOT_SUPPORTED (invisible without a board) into a clear compile error. */
+#if !defined(PSA_WANT_ALG_PBKDF2_HMAC)
+#error "omi crypto needs PSA PBKDF2-HMAC (enable it in the mbedtls PSA config)"
+#endif
+#if !defined(PSA_WANT_ALG_CCM)
+#error "omi crypto needs PSA AES-CCM (enable MBEDTLS_CCM_C / PSA_WANT_ALG_CCM)"
+#endif
+#if !defined(PSA_WANT_KEY_TYPE_AES)
+#error "omi crypto needs PSA AES key type"
+#endif
+
 #define OMI_NONCE_BYTES 12
 #define OMI_CCM_ALG     PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_CCM, OMI_AEAD_TAG_BYTES)
 

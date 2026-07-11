@@ -13,4 +13,9 @@ set(EXTRA_COMPONENT_DIRS
 )
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+# Project mbedtls user config — enables PSA PBKDF2-HMAC + CCM (for core/src/crypto.c).
+idf_build_set_property(COMPILE_DEFINITIONS "MBEDTLS_USER_CONFIG_FILE=\"omi_mbedtls_config.h\"" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-I${CMAKE_CURRENT_SOURCE_DIR}/config" APPEND)
+
 project(mesh-node)

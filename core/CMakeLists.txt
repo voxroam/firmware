@@ -3,11 +3,8 @@
 # The host build (firmware/host/CMakeLists.txt) compiles core/src directly and never reads
 # this file, so the two builds don't conflict.
 #
-# opus_codec.c and crypto.c are intentionally NOT built on-target yet:
-#   - opus_codec needs a libopus managed component (added with the I2S audio backend)
-#   - crypto needs PSA config enabled in ESP-IDF's mbedtls (added next)
-# The dependency-free framing + coordination modules build cleanly on-target now, which is
-# what proves the core <-> IDF integration.
+# opus_codec.c is not built on-target yet (needs a libopus managed component — added next).
+# crypto.c uses the PSA Crypto API from ESP-IDF's bundled mbedtls.
 idf_component_register(
     SRCS
         "src/voice_frame.c"
@@ -16,5 +13,7 @@ idf_component_register(
         "src/beacon.c"
         "src/timesync.c"
         "src/slotmap.c"
+        "src/crypto.c"
     INCLUDE_DIRS "include"
+    REQUIRES mbedtls
 )
