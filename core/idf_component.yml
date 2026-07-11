@@ -1,0 +1,4 @@
+# Managed component dependencies for the on-target (ESP-IDF) build of core.
+# The host build does not read this file (it links the system libopus instead).
+dependencies:
+  "78/esp-opus": "^1.0.5"

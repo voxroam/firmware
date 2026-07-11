@@ -41,10 +41,11 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # use the UART/COM USB-C port
 | Portable core (framing, dedup, jitter, beacon, timesync, slotmap, election) | ✅ compiled into the image |
 | Clock port (`esp_timer`) | ✅ real |
 | **Provisioning portal (SoftAP + captive DNS + HTTP + NVS)** | ✅ real — `main/provisioning.c`, `main/portal.html` |
+| Group crypto (PSA PBKDF2 + AES-CCM) | ✅ compiled in — needs `MBEDTLS_PSA_CRYPTO_CONFIG` (`config/omi_mbedtls_config.h`) |
+| Opus codec (`78/esp-opus`) | ✅ compiled in — links once the audio path calls it |
 | Radio port (ESP-NOW) | ⛔ stub — `platform/esp32s3/radio_espnow.c` |
 | Audio port (I2S) | ⛔ stub — `audio_i2s.c` |
 | Echo/noise port (esp-sr AFE) | ⛔ stub — `echo_noise_espsr.c` |
-| Opus codec, group crypto | ⛔ not yet in the on-target core build (need a libopus managed component / PSA config) |
 
 `app_main` boots, initializes NVS, and if no binding phrase is stored it launches the
 provisioning portal; once configured it reads the clock port, confirms a core module links,
@@ -66,7 +67,7 @@ to set the binding phrase (see `firmware/security.md` → Provisioning). Hardwar
 > default phrase — it serves the portal.
 
 ## Next (with the board)
-Fill the port stubs and verify on silicon — ESP-NOW radio first (2-node link), then I2S
-audio, then esp-sr AEC. Add the libopus managed component + enable PSA (PBKDF2/CCM) in mbedtls
-to pull `opus_codec.c` and `crypto.c` into the on-target build, then wire the stored phrase
-into `omi_group_derive`. Add the long-press PTT trigger for production provisioning.
+The entire portable core (framing, mesh coordination, Opus, crypto) now compiles into the
+image; what remains is hardware. Fill the port stubs and verify on silicon — ESP-NOW radio
+first (2-node link), then I2S audio (wire in `opus_codec`), then esp-sr AEC. Add the
+long-press PTT trigger for production provisioning.

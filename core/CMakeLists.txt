@@ -3,8 +3,8 @@
 # The host build (firmware/host/CMakeLists.txt) compiles core/src directly and never reads
 # this file, so the two builds don't conflict.
 #
-# opus_codec.c is not built on-target yet (needs a libopus managed component — added next).
-# crypto.c uses the PSA Crypto API from ESP-IDF's bundled mbedtls.
+# crypto.c uses PSA Crypto (bundled mbedtls); opus_codec.c uses the esp-libopus managed
+# component (see idf_component.yml).
 idf_component_register(
     SRCS
         "src/voice_frame.c"
@@ -14,6 +14,7 @@ idf_component_register(
         "src/timesync.c"
         "src/slotmap.c"
         "src/crypto.c"
+        "src/opus_codec.c"
     INCLUDE_DIRS "include"
     REQUIRES mbedtls
 )
