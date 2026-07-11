@@ -9,8 +9,33 @@ Crossfire in the RC world: an open, documented, hackable protocol and firmware t
 builder or vendor can implement, competing on openness and interoperability rather than
 price.
 
-Status: **architecture / specification.** No firmware committed yet. The hardware platform
-is an open decision (see [RF platform](#rf-platform-trade-study)).
+## Why this exists
+
+Success is **affordable, interoperable, real mesh in every helmet — even if this project never
+sells a single unit.** If a manufacturer (Maxto, or anyone) ships a genuine self-healing mesh
+built on this, **the rider wins — and that is the goal, not a threat.** We compete with the
+closed, incompatible silos that keep riders locked to one brand, not with each other. The day
+a rider on one brand can talk to a rider on another is the day those walled gardens stop
+mattering.
+
+That reframes every design choice: the licenses are **copyleft** so improvements stay open and
+no one can re-close it; the name is **trademarked** to protect a quality signal, not a market;
+the numbers are kept **honest** because the job is to inform riders, not sell them; and the
+whole thing optimizes for **adoptability** — easy to build, flash, and interoperate — because
+the more people who ship it, the bigger the win.
+
+**Credit — this project is inspired by [ExpressLRS](https://www.expresslrs.org/).** ELRS proved
+that an open, community-built protocol on cheap hardware can outrun the closed incumbents and
+put good technology in everyone's hands. It reshaped long-range RC control by being open and
+excellent rather than proprietary. We're aiming that same idea at motorcycle intercoms. Thank
+you to the ELRS community for lighting the path.
+
+## Status
+
+**Host firmware + on-target scaffold building; hardware bring-up pending boards.** Platform:
+**ESP32-S3** (committed). The portable core (mesh coordination, Opus, crypto) and the
+multi-node mesh simulator pass on the host; the S3 firmware (provisioning + peripheral
+backends) cross-compiles. See [`mesh-node/`](mesh-node/README.md).
 
 ---
 
