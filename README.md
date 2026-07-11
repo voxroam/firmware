@@ -28,6 +28,14 @@ is an open decision (see [RF platform](#rf-platform-trade-study)).
   numbers. See [range-vs-bitrate](#hard-constraints).
 - Competing on retail price against mass-manufactured units.
 - Cross-compatibility with Cardo DMC or Sena Mesh (both closed proprietary protocols).
+- **Sharing phone-sourced audio (music or navigation) across riders.** Each rider's phone
+  audio stays local to their own node; only intercom *voice* is shared. Navigation is
+  position-specific — one rider's "turn left in 200 m" is wrong, not just unwanted, for a
+  rider 100 m back or on a different route. Scoping music to a specific rider (e.g. a
+  passenger) would require rider↔passenger pairing, reintroducing the per-bike pairing and
+  role hierarchy the flat binding-phrase mesh exists to avoid. The only Bluetooth link is a
+  private phone→own-node A2DP sink. (This also removes any motive to chase LC3 / LE Audio —
+  its perceptible benefit in a helmet at speed is negligible.)
 
 ---
 
