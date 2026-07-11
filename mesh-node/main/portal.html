@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Mesh Intercom — Setup</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 30rem;
+         margin: 2rem auto; padding: 0 1.25rem; line-height: 1.5; }
+  h1 { font-size: 1.3rem; margin-bottom: 0.25rem; }
+  p.sub { margin-top: 0; opacity: 0.8; }
+  label { display: block; font-weight: 600; margin: 1.25rem 0 0.4rem; }
+  input { width: 100%; box-sizing: border-box; padding: 0.7rem; font-size: 1.05rem;
+          border: 1px solid #8888; border-radius: 0.5rem; background: transparent; color: inherit; }
+  button { margin-top: 1.25rem; width: 100%; padding: 0.8rem; font-size: 1.05rem;
+           border: 0; border-radius: 0.5rem; background: #2563eb; color: #fff; font-weight: 600; }
+  .note { margin-top: 1.5rem; font-size: 0.9rem; opacity: 0.75; }
+</style>
+</head>
+<body>
+  <h1>Open Mesh Intercom</h1>
+  <p class="sub">Group setup</p>
+  <form method="POST" action="/save">
+    <label for="phrase">Binding phrase</label>
+    <input id="phrase" name="phrase" type="text" required minlength="1" maxlength="128"
+           autocomplete="off" autocapitalize="off" spellcheck="false" autofocus
+           placeholder="e.g. red-garage-crew">
+    <button type="submit">Save &amp; reboot</button>
+  </form>
+  <p class="note">Every rider in your group types the <strong>same phrase</strong> to join.
+     It derives the group's private key — choose something only your group knows. Type it the
+     same on every node (a typo makes a separate group).</p>
+</body>
+</html>

@@ -1,18 +1,22 @@
 /*
  * mesh-node entry point (ESP32-S3).
  *
- * Scaffolding stage: proves the portable core and the platform ports link into a real S3
- * firmware image, and lays out the dual-core split (audio on core 1, mesh on core 0 — per
- * CLAUDE.md). The audio/mesh tasks are placeholders until the I2S / ESP-NOW / esp-sr backends
- * are filled in and verified on the board.
+ * Scaffolding stage: proves the portable core, the platform ports, and the provisioning
+ * portal link into a real S3 firmware image, and lays out the dual-core split (audio on
+ * core 1, mesh on core 0 — per CLAUDE.md). Peripheral backends (I2S / ESP-NOW / esp-sr) are
+ * stubs until verified on the board.
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "nvs_flash.h"
+#include "esp_netif.h"
+#include "esp_event.h"
 
 #include "omi/ports.h"
 #include "omi/timesync.h"
 #include "omi_port_esp32s3.h"
+#include "provisioning.h"
 
 static const char *TAG = "mesh-node";
 
@@ -39,6 +43,27 @@ static void mesh_task(void *arg)
 void app_main(void)
 {
     ESP_LOGI(TAG, "open-mesh-intercom mesh-node boot (ESP32-S3)");
+
+    esp_err_t nv = nvs_flash_init();
+    if (nv == ESP_ERR_NVS_NO_FREE_PAGES || nv == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    /* No binding phrase yet → bring up the provisioning portal. Production gates this behind a
+     * long-press of the PTT button; auto-start-when-unconfigured is the bring-up convenience
+     * (it never silently defaults a phrase — an unconfigured node serves the portal). */
+    if (!omi_prov_is_configured()) {
+        ESP_LOGW(TAG, "unconfigured — starting SoftAP provisioning portal");
+        omi_prov_start();  /* does not return: reboots when a phrase is saved */
+    }
+
+    char phrase[160];
+    int plen = omi_prov_load_phrase(phrase, sizeof(phrase));
+    ESP_LOGI(TAG, "configured: binding phrase loaded (%d chars)", plen);
+    /* TODO: omi_group_derive(phrase, plen, &group) once crypto.c is in the on-target build. */
 
     /* Real port (esp_timer); confirms a platform backend links and runs. */
     omi_clock_port clk = omi_esp32s3_clock();

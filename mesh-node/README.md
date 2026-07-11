@@ -40,15 +40,33 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # use the UART/COM USB-C port
 |---|---|
 | Portable core (framing, dedup, jitter, beacon, timesync, slotmap, election) | ✅ compiled into the image |
 | Clock port (`esp_timer`) | ✅ real |
+| **Provisioning portal (SoftAP + captive DNS + HTTP + NVS)** | ✅ real — `main/provisioning.c`, `main/portal.html` |
 | Radio port (ESP-NOW) | ⛔ stub — `platform/esp32s3/radio_espnow.c` |
 | Audio port (I2S) | ⛔ stub — `audio_i2s.c` |
 | Echo/noise port (esp-sr AFE) | ⛔ stub — `echo_noise_espsr.c` |
 | Opus codec, group crypto | ⛔ not yet in the on-target core build (need a libopus managed component / PSA config) |
 
-`app_main` boots, reads the clock port, confirms a core module links, and starts the
-audio (core 1) + mesh (core 0) tasks as placeholders.
+`app_main` boots, initializes NVS, and if no binding phrase is stored it launches the
+provisioning portal; once configured it reads the clock port, confirms a core module links,
+and starts the audio (core 1) + mesh (core 0) tasks as placeholders.
+
+## Provisioning (binding phrase)
+
+On a fresh (unconfigured) node the firmware brings up an **open SoftAP** and a captive portal
+to set the binding phrase (see `firmware/security.md` → Provisioning). Hardware test:
+
+1. Flash + boot an unconfigured node.
+2. Join the Wi-Fi network **`OpenMeshIntercom-XXXX`** from a phone.
+3. The captive page pops (or open `http://192.168.4.1`), enter the phrase, submit.
+4. The phrase is stored to NVS and the node reboots **configured**.
+
+> Auto-starting the portal when unconfigured is the **bring-up** trigger. Production gates it
+> behind a **long-press of the PTT button** (needs GPIO handling) so a configured node only
+> re-enters provisioning deliberately. Either way, an unconfigured node never assumes a
+> default phrase — it serves the portal.
 
 ## Next (with the board)
-Fill the stubs and verify on silicon — ESP-NOW radio first (2-node link), then I2S audio,
-then esp-sr AEC. Add the libopus managed component + enable PSA (PBKDF2/CCM) in mbedtls to
-pull `opus_codec.c` and `crypto.c` into the on-target build.
+Fill the port stubs and verify on silicon — ESP-NOW radio first (2-node link), then I2S
+audio, then esp-sr AEC. Add the libopus managed component + enable PSA (PBKDF2/CCM) in mbedtls
+to pull `opus_codec.c` and `crypto.c` into the on-target build, then wire the stored phrase
+into `omi_group_derive`. Add the long-press PTT trigger for production provisioning.

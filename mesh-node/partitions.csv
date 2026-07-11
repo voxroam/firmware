@@ -1,0 +1,7 @@
+# Custom partition table for the N16R8 (16 MB flash).
+# Roomy app partition — the WiFi/HTTP stack alone is ~0.8 MB; Opus + esp-sr AEC models +
+# the real audio/mesh backends will grow it well past the default 1 MB.
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x6000
+phy_init,   data, phy,     0xf000,   0x1000
+factory,    app,  factory, 0x10000,  0x400000

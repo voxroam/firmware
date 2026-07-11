@@ -8,3 +8,7 @@ CONFIG_SPIRAM_SPEED_80M=y
 
 # Serial console on the built-in USB-serial (COM/UART port on the DevKitC-1).
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Custom partition table — 4 MB app partition (room for WiFi + Opus + esp-sr + backends).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
