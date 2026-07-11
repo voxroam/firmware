@@ -6,8 +6,9 @@
  * dropped-if-queue-full — matching the core's assumptions (no retransmit).
  *
  * UNVERIFIED until run on silicon. Things to confirm on the board: real range/loss, the queue
- * depth vs. the 20 ms frame cadence, and whether WIFI_PROTOCOL_LR (long range, ESP-to-ESP
- * only) is worth enabling for range. Channel is fixed for now; later derive it from the group.
+ * depth vs. the 20 ms frame cadence. Uses the STANDARD protocol (not WIFI_PROTOCOL_LR) — see
+ * firmware/docs/range.md for the LR-mode-vs-range trade (LR ~450 m vs standard ~200-350 m).
+ * Channel is fixed for now; later derive it from the group.
  */
 #include "omi_port_esp32s3.h"
 
