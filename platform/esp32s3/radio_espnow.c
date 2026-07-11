@@ -1,31 +1,109 @@
 /*
- * Radio port — ESP-NOW broadcast. STUB.
+ * Radio port — ESP-NOW broadcast. First-attempt implementation (compiles; verify on board).
  *
- * To implement with the board: esp_wifi init (STA, channel fixed to the group's), esp_now_init,
- * register a receive callback that queues datagrams, broadcast via esp_now_send to the
- * broadcast MAC. Broadcasts are unacked — no retransmit (matches the core's assumptions).
- * Verify on silicon: real range, loss pattern, and 802.11 MAC jitter against the sim's model.
+ * STA mode on a fixed channel, ESP-NOW broadcast to FF:FF:FF:FF:FF:FF. Received frames are
+ * queued by the Wi-Fi task callback and drained by receive(). Broadcasts are unacked and
+ * dropped-if-queue-full — matching the core's assumptions (no retransmit).
+ *
+ * UNVERIFIED until run on silicon. Things to confirm on the board: real range/loss, the queue
+ * depth vs. the 20 ms frame cadence, and whether WIFI_PROTOCOL_LR (long range, ESP-to-ESP
+ * only) is worth enabling for range. Channel is fixed for now; later derive it from the group.
  */
 #include "omi_port_esp32s3.h"
+
+#include <string.h>
+#include "esp_wifi.h"
+#include "esp_now.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+static const char *TAG = "radio";
+
+#define ESPNOW_CHANNEL   1
+#define ESPNOW_MAX_LEN   250   /* ESP-NOW v1 payload cap */
+#define RX_QUEUE_DEPTH   8
+
+static const uint8_t BROADCAST_MAC[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+typedef struct {
+    uint8_t data[ESPNOW_MAX_LEN];
+    uint8_t len;
+} rx_item_t;
+
+static QueueHandle_t s_rx_queue;
+static bool s_started;
+
+static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
+{
+    (void)info;
+    if (len <= 0 || len > ESPNOW_MAX_LEN) {
+        return;
+    }
+    rx_item_t item;
+    memcpy(item.data, data, (size_t)len);
+    item.len = (uint8_t)len;
+    /* Drop if full — unacked broadcast has no backpressure. */
+    (void)xQueueSend(s_rx_queue, &item, 0);
+}
 
 static int broadcast(void *ctx, const uint8_t *data, size_t len)
 {
     (void)ctx;
-    (void)data;
-    (void)len;
-    return -1;  /* TODO: esp_now_send to broadcast MAC */
+    if (len == 0 || len > ESPNOW_MAX_LEN) {
+        return -1;
+    }
+    esp_err_t err = esp_now_send(BROADCAST_MAC, data, len);
+    return (err == ESP_OK) ? (int)len : -1;
 }
 
 static int receive(void *ctx, uint8_t *buf, size_t buf_cap)
 {
     (void)ctx;
-    (void)buf;
-    (void)buf_cap;
-    return -1;  /* TODO: pop from the receive-callback queue */
+    rx_item_t item;
+    if (xQueueReceive(s_rx_queue, &item, 0) != pdTRUE) {
+        return 0;  /* nothing pending */
+    }
+    if (item.len > buf_cap) {
+        return -1;
+    }
+    memcpy(buf, item.data, item.len);
+    return item.len;
+}
+
+static void radio_start(void)
+{
+    if (s_started) {
+        return;
+    }
+
+    s_rx_queue = xQueueCreate(RX_QUEUE_DEPTH, sizeof(rx_item_t));
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE));
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));  /* low latency for voice */
+
+    ESP_ERROR_CHECK(esp_now_init());
+    ESP_ERROR_CHECK(esp_now_register_recv_cb(recv_cb));
+
+    esp_now_peer_info_t peer = { 0 };
+    memcpy(peer.peer_addr, BROADCAST_MAC, 6);
+    peer.channel = ESPNOW_CHANNEL;
+    peer.ifidx = WIFI_IF_STA;
+    peer.encrypt = false;
+    ESP_ERROR_CHECK(esp_now_add_peer(&peer));
+
+    s_started = true;
+    ESP_LOGI(TAG, "ESP-NOW up on channel %d (STA broadcast)", ESPNOW_CHANNEL);
 }
 
 omi_radio_port omi_esp32s3_radio(void)
 {
+    radio_start();
     omi_radio_port p = { .ctx = NULL, .broadcast = broadcast, .receive = receive };
     return p;
 }

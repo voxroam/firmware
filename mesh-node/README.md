@@ -42,10 +42,13 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # use the UART/COM USB-C port
 | Clock port (`esp_timer`) | ✅ real |
 | **Provisioning portal (SoftAP + captive DNS + HTTP + NVS)** | ✅ real — `main/provisioning.c`, `main/portal.html` |
 | Group crypto (PSA PBKDF2 + AES-CCM) | ✅ compiled in — needs `MBEDTLS_PSA_CRYPTO_CONFIG` (`config/omi_mbedtls_config.h`) |
-| Opus codec (`78/esp-opus`) | ✅ compiled in — links once the audio path calls it |
-| Radio port (ESP-NOW) | ⛔ stub — `platform/esp32s3/radio_espnow.c` |
-| Audio port (I2S) | ⛔ stub — `audio_i2s.c` |
-| Echo/noise port (esp-sr AFE) | ⛔ stub — `echo_noise_espsr.c` |
+| Opus codec (`78/esp-opus`) | ✅ compiled in |
+| Radio port (ESP-NOW) | ⚠️ first-attempt, **unverified** — `radio_espnow.c` |
+| Audio port (I2S) | ⚠️ first-attempt, **unverified** — `audio_i2s.c` (INMP441 24-bit caveat noted inline) |
+| Echo/noise port (esp-sr AFE) | passthrough — real AFE deferred to the board (see `echo_noise_espsr.c`) |
+
+> ⚠️ "First-attempt, unverified" = written to compile cleanly, but never run on silicon.
+> Expect these to need adjustment on the board (that is where they get verified).
 
 `app_main` boots, initializes NVS, and if no binding phrase is stored it launches the
 provisioning portal; once configured it reads the clock port, confirms a core module links,
@@ -66,8 +69,24 @@ to set the binding phrase (see `firmware/security.md` → Provisioning). Hardwar
 > re-enters provisioning deliberately. Either way, an unconfigured node never assumes a
 > default phrase — it serves the portal.
 
-## Next (with the board)
-The entire portable core (framing, mesh coordination, Opus, crypto) now compiles into the
-image; what remains is hardware. Fill the port stubs and verify on silicon — ESP-NOW radio
-first (2-node link), then I2S audio (wire in `opus_codec`), then esp-sr AEC. Add the
-long-press PTT trigger for production provisioning.
+## First-flash test plan (tomorrow)
+
+`app_main` boots into two observable smoke tests once configured:
+- **mesh_task** broadcasts an `omi_beacon` every second and logs any beacon heard from a peer.
+- **audio_task** does a mic → speaker loopback (I2S capture → playback).
+
+Order of bring-up (each step verifies one unverified backend):
+
+1. **Flash + boot** one board (UART/COM USB-C port). Expect the boot logs + the SoftAP
+   `OpenMeshIntercom-XXXX`. → confirms toolchain→board + provisioning.
+2. **Provision** via the portal (any phrase); it reboots configured. Do the same on board 2
+   with the **same phrase**. → confirms NVS + crypto derive (`group derived: uid=...` in logs).
+3. **Radio:** with both boards powered (antennas attached!), watch for `heard peer uid=...`
+   in each log. → confirms `radio_espnow.c` + the U.FL antenna.
+4. **Audio:** wire mic + amp + speaker per `wiring.md`, listen to the loopback. → confirms
+   `audio_i2s.c` (watch for the INMP441 24-bit alignment caveat — may need a 32-bit read).
+
+## After the smoke tests
+Wire Opus + the mesh coordination (timesync/slots/self-heal) into the tasks over the verified
+radio/audio; then the real esp-sr AFE for full-duplex AEC; then the long-press PTT provisioning
+trigger. Half-duplex PTT (seq #1) works without AEC.
