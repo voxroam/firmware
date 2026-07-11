@@ -91,11 +91,15 @@ Right-sized to authentication, not secrecy. Details finalize with the platform; 
    payload-vs-forgery-resistance tradeoff, adequate for this threat model. This is a chosen
    value, not a silent default; document the width where it is set.
 
-4. **Nonce = `sequence_num`.** The voice frame already carries `uint32_t sequence_num` for
-   dedup (`README.md` → Corrected voice frame); reuse it as the AEAD nonce. At 20 ms/frame a
-   32-bit counter lasts ~2.7 years of continuous transmit, so it does not roll within a
-   session. Nonce reuse under one key breaks confidentiality regardless of threat level — on
-   approaching rollover the node **rekeys or signals**; it does not wrap silently.
+4. **Nonce = `originator_id` ‖ `sequence_num`.** The voice frame already carries both fields
+   (`README.md` → Corrected voice frame); combine them into the AEAD nonce. The originator is
+   **required**, not optional: with one *shared* group key across all senders, seq alone would
+   let two nodes that both send seq N reuse a nonce under the same key — which breaks CCM
+   (nonce reuse voids confidentiality *and* integrity). Including the originator makes the
+   nonce unique per (key, node, frame). At 20 ms/frame a 32-bit per-node counter lasts ~2.7
+   years of continuous transmit, so it does not roll within a session; on approaching rollover
+   the node **rekeys or signals**, it does not wrap silently. (Implemented in
+   `core/src/crypto.c` as a 12-byte nonce: `originator(1) ‖ seq_le(4) ‖ zero-pad`.)
 
 5. **Application-layer, over broadcast.** ESP-NOW's built-in AES-128-CCM covers **unicast
    encrypted peers only** (and a small peer cap); **broadcast frames are always sent
@@ -187,10 +191,17 @@ Consistent with the project rule (`CLAUDE.md` → Working agreements):
 - A node that **cannot derive the key** (missing/invalid phrase) errors and signals its
   state — it does not join unauthenticated or assume a default key.
 
+## Decided in the host implementation (`core/src/crypto.c`)
+
+- **KDF:** PBKDF2-HMAC-SHA256, 10000 iterations, deterministic per-phrase salt. Iteration
+  count is provisional — re-measure against the ESP32 join-time budget on hardware.
+- **AEAD:** AES-128-CCM with an 8-byte truncated tag. (CCM over CTR+MAC — avoids GHASH, which
+  is unaccelerated on the original ESP32.)
+- **API:** PSA Crypto (portable across host mbedTLS 4.x and ESP-IDF's mbedTLS).
+
 ## Open items (finalize with platform)
 
-- KDF choice and iteration count vs. ESP32 join-time budget.
-- CCM vs. CTR+MAC; exact tag width.
+- KDF iteration count vs. measured ESP32 join-time (10000 is a placeholder).
 - Key-rotation trigger and mechanism (nonce-rollover guard; optional periodic rekey).
 - Beacon/slot-map authentication (the control plane, not just voice payloads).
 - Provisioning AP credential — procedural mitigation accepted now (see Provisioning §3); a
