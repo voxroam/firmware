@@ -38,6 +38,20 @@ static i2s_chan_handle_t s_tx;
 static i2s_chan_handle_t s_rx;
 static bool s_started;
 
+/* Soft peak limiter for the capture stage: unity gain below the knee, 4:1 compression above it
+ * toward a ceiling below full scale. Tames breath/plosive transients that would otherwise clip,
+ * without pulling down quiet (whisper-level) speech. AGC runs downstream of this in the product. */
+static inline int16_t soft_limit(int32_t v)
+{
+    const int32_t KNEE = 22000, CEIL = 32000;
+    int32_t a = v < 0 ? -v : v;
+    if (a > KNEE) {
+        a = KNEE + ((a - KNEE) >> 2);
+        if (a > CEIL) a = CEIL;
+    }
+    return (int16_t)(v < 0 ? -a : a);
+}
+
 static void audio_start(void)
 {
     if (s_started) {
@@ -92,13 +106,7 @@ static int capture(void *ctx, int16_t *pcm, int frame_samples)
         int32_t s = raw[i] >> 8;                  /* 32-bit slot → 24-bit sample */
         int32_t y = s - hpx + hpy - (hpy >> 7);   /* 1st-order DC blocker (~20 Hz @ 16 kHz) */
         hpx = s; hpy = y;
-        int32_t v = y >> OMI_MIC_GAIN;
-        if (v > 32767) {
-            v = 32767;
-        } else if (v < -32768) {
-            v = -32768;
-        }
-        pcm[i] = (int16_t)v;
+        pcm[i] = soft_limit(y >> OMI_MIC_GAIN);
     }
     return n;
 }

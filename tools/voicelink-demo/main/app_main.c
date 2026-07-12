@@ -55,7 +55,21 @@ static uint8_t linear2ulaw(int16_t pcm)
     return (uint8_t)~(sign | (exponent << 4) | mantissa);
 }
 
-/* ---- INMP441 capture (validated pipeline, 32-bit → DC-block → gain → clamp int16) ---- */
+/* Soft peak limiter: unity gain below the knee, 4:1 compression above it toward a ceiling just
+ * under the µ-law max. Tames breath/plosive/door transients that would clip, WITHOUT touching
+ * whisper-level content — a fixed gain can't do that (lower it and quiet speech vanishes). */
+static inline int16_t soft_limit(int32_t v)
+{
+    const int32_t KNEE = 22000, CEIL = 32000;
+    int32_t a = v < 0 ? -v : v;
+    if (a > KNEE) {
+        a = KNEE + ((a - KNEE) >> 2);
+        if (a > CEIL) a = CEIL;
+    }
+    return (int16_t)(v < 0 ? -a : a);
+}
+
+/* ---- INMP441 capture (validated pipeline, 32-bit → DC-block → gain → soft limit → int16) ---- */
 static void i2s_start(void)
 {
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
@@ -84,9 +98,7 @@ static int mic_read(int16_t *pcm)
         int32_t s = raw[i] >> 8;
         int32_t y = s - hpx + hpy - (hpy >> 7);   /* DC block */
         hpx = s; hpy = y;
-        int32_t v = y >> OMI_MIC_GAIN;
-        if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
-        pcm[i] = (int16_t)v;
+        pcm[i] = soft_limit(y >> OMI_MIC_GAIN);
     }
     return n;
 }
