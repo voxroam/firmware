@@ -1,0 +1,5 @@
+# ESP32-S3-DevKitC-1 N16R8 — mic-check is tiny (no PSRAM needed).
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Console on the built-in USB-serial bridge.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

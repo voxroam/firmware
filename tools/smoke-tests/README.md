@@ -1,9 +1,8 @@
 # Hardware smoke tests
 
-Two standalone ESP-IDF apps that verify the parts `tools/incoming-inspect.sh` cannot:
-external PSRAM, the 2.4 GHz radio, and the Bluetooth-Classic/A2DP path. They are
-deliberately independent of `core/` and `platform/` — pure silicon bring-up, run once per
-board before flashing real firmware.
+Standalone ESP-IDF apps that verify parts `tools/incoming-inspect.sh` cannot: external PSRAM,
+the 2.4 GHz radio, the Bluetooth-Classic/A2DP path, and the I2S mic front-end. They are
+deliberately independent of `core/` and `platform/` — pure silicon/peripheral bring-up.
 
 Run `incoming-inspect.sh` first (chip identity, flash, eFuses). Then flash the matching
 smoke test below.
@@ -12,6 +11,7 @@ smoke test below.
 |-----|------|----------|
 | `s3-node/` | ESP32-S3 (N16R8) | octal PSRAM alloc + R/W, WiFi scan, ESP-NOW init/broadcast |
 | `classic-consumer/` | ESP32 classic | BT-Classic controller, A2DP sink, inquiry, live phone stream |
+| `mic-check/` | ESP32-S3 | INMP441 I2S capture — live level meter, tunes the `OMI_I2S_*` knobs |
 
 Each prints structured `[PASS]`/`[FAIL]`/`[INFO]`/`[WARN]` lines and a final `[VERDICT]`.
 
@@ -98,3 +98,39 @@ is the default **3072**, too small for the sink decode path.
 `btc_a2dp_sink.c` and size that. This is a test-app config bug only — **not** a hardware fault;
 it does not block hardware acceptance. The `[PASS] A2DP stream` line is the only check that
 depends on the fix.
+
+## mic-check (INMP441 I2S capture)
+
+Validates the mic input path alone — no amp or speaker needed. Wire the mic to the S3 with
+F-F jumpers (both have male headers, no board required):
+
+| INMP441 | → | ESP32-S3 |
+|---------|---|----------|
+| VDD | → | 3V3 |
+| GND | → | GND |
+| L/R | → | GND (ties L/R low = LEFT channel) |
+| SCK | → | GPIO42 |
+| WS  | → | GPIO41 |
+| SD  | → | GPIO21 |
+
+```bash
+cd mic-check
+idf.py set-target esp32s3
+idf.py build flash monitor
+```
+
+Tap or talk at the mic; the bar and `peak`/`rms` should jump:
+
+```
+[INFO] mode=16-bit slot=LEFT shift=13
+[LVL] |........................................| peak=   40 rms=   12 dc=    -3   <- quiet
+[LVL] |############............................| peak= 4800 rms= 1600 dc=    -2   <- tapping
+[PASS] mic signal detected (peak=4800) — INMP441 capture path works
+```
+
+Tuning (the three knobs at the top of `main/app_main.c` mirror
+`../../platform/esp32s3/audio_i2s.c` — set the winning values there too):
+- **Dead 0 with sound present** → `OMI_I2S_SLOT` mono-slot mismatch: flip to `I2S_STD_SLOT_RIGHT`.
+- **Registers but very quiet / noisy** → `OMI_I2S_32BIT_MIC 1` (32-bit read + shift), then tune
+  `OMI_I2S_MIC_SHIFT` (11–16, smaller = louder).
+- **Nonzero `dc` that never moves** → wiring/clock issue; recheck SCK/WS/SD and GND.

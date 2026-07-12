@@ -83,12 +83,11 @@ Order of bring-up (each step verifies one unverified backend):
    with the **same phrase**. → confirms NVS + crypto derive (`group derived: uid=...` in logs).
 3. **Radio:** with both boards powered (antennas attached!), watch for `heard peer uid=...`
    in each log. → confirms `radio_espnow.c` + the U.FL antenna.
-4. **Audio:** wire mic + amp + speaker per `wiring.md`, listen to the loopback. → confirms
-   `audio_i2s.c`. If it's **silent or quiet**, the two known INMP441 causes are staged as
-   build-time knobs at the top of `../platform/esp32s3/audio_i2s.c` — flip and re-flash:
-   - **silent** → `OMI_I2S_SLOT` mono-slot mismatch: try `I2S_STD_SLOT_RIGHT`.
-   - **quiet/noisy** → `OMI_I2S_32BIT_MIC 1` (32-bit read + shift); tune `OMI_I2S_MIC_SHIFT`
-     (11–16, smaller = louder).
+4. **Audio input** — **verified 2026-07-12** with both INMP441 mics via
+   `../tools/smoke-tests/mic-check` (live level meter, no amp/speaker needed). The validated
+   capture pipeline (32-bit read → DC-block → gain → clamp) is in `../platform/esp32s3/audio_i2s.c`;
+   tune `OMI_I2S_SLOT` (dead-silent ⇒ `I2S_STD_SLOT_RIGHT`) and `OMI_MIC_GAIN` (smaller = louder).
+   **Output (amp → speaker) still UNVERIFIED** — needs the MAX98357A + speaker on the bench.
 
 ## After the smoke tests
 Wire Opus + the mesh coordination (timesync/slots/self-heal) into the tasks over the verified
