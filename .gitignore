@@ -13,3 +13,6 @@ tools/inspection-log.csv
 
 # editor language-server cache
 .cache/
+
+# bench audio recordings
+*.wav

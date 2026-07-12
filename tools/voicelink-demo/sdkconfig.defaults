@@ -1,0 +1,3 @@
+# ESP32-S3 N16R8. Default 115200 console — the µ-law stream (8 KB/s) fits comfortably.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
