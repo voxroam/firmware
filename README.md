@@ -463,6 +463,7 @@ hardware/
 tools/
   web-flasher/          # WebSerial flash + binding-phrase config
   incoming-inspect.sh   # per-board bench inspection (chip/flash/eFuse, non-destructive)
+  bench-provision.sh    # inject binding phrase into NVS over USB (no captive portal)
   smoke-tests/          # standalone silicon bring-up: S3 PSRAM+radio, ESP32 A2DP sink
   BRINGUP-CHECKLIST.md  # per-board procedure: inspect -> smoke test -> ready for firmware
 docs/
