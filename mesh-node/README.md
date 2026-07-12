@@ -84,7 +84,11 @@ Order of bring-up (each step verifies one unverified backend):
 3. **Radio:** with both boards powered (antennas attached!), watch for `heard peer uid=...`
    in each log. → confirms `radio_espnow.c` + the U.FL antenna.
 4. **Audio:** wire mic + amp + speaker per `wiring.md`, listen to the loopback. → confirms
-   `audio_i2s.c` (watch for the INMP441 24-bit alignment caveat — may need a 32-bit read).
+   `audio_i2s.c`. If it's **silent or quiet**, the two known INMP441 causes are staged as
+   build-time knobs at the top of `../platform/esp32s3/audio_i2s.c` — flip and re-flash:
+   - **silent** → `OMI_I2S_SLOT` mono-slot mismatch: try `I2S_STD_SLOT_RIGHT`.
+   - **quiet/noisy** → `OMI_I2S_32BIT_MIC 1` (32-bit read + shift); tune `OMI_I2S_MIC_SHIFT`
+     (11–16, smaller = louder).
 
 ## After the smoke tests
 Wire Opus + the mesh coordination (timesync/slots/self-heal) into the tasks over the verified
