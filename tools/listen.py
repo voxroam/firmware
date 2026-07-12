@@ -3,9 +3,10 @@
 #   ENTER to start, ENTER again to stop (Ctrl-C also stops). Writes a WAV and reports level.
 #
 # Usage: listen.py [port] [out.wav]
-#   port defaults to the only /dev/cu.usbserial-* present; out defaults to recording.wav
-#   e.g.  listen.py                      (auto-detect port, → recording.wav)
-#         listen.py /dev/cu.usbserial-3 me.wav
+#   port defaults to the only /dev/cu.usbserial-* present.
+#   out defaults to recording-<YYYYmmdd-HHMMSS>.wav (timestamped, never overwrites).
+#   e.g.  listen.py                      (auto-detect port, timestamped file)
+#         listen.py /dev/cu.usbserial-3 me.wav   (explicit name)
 #
 # Needs pyserial. Run with the ESP-IDF env python (it has pyserial), e.g.:
 #   ~/.espressif/python_env/idf5.4_py3.12_env/bin/python firmware/tools/listen.py
@@ -13,7 +14,7 @@ import sys, glob, threading, time, wave, struct, math, serial
 
 args = [a for a in sys.argv[1:]]
 port = None
-out = "recording.wav"
+out = None
 for a in args:
     if a.startswith("/dev/") or a.startswith("COM"):
         port = a
@@ -76,6 +77,8 @@ try:
     buf.clear()
     state["rec"] = True
     t0 = time.time()
+    if out is None:
+        out = time.strftime("recording-%Y%m%d-%H%M%S.wav", time.localtime(t0))
     input("● REC — press ENTER to STOP. ")
 except KeyboardInterrupt:
     pass
