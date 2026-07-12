@@ -14,6 +14,10 @@ omi_opus_encoder *omi_opus_encoder_create(void)
         return NULL;
     }
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(OMI_TARGET_BITRATE));
+    /* Complexity 5: the ESP32-S3 must encode a 20 ms frame in well under 20 ms while also
+     * decoding + running the mesh; the default (~9-10) is too CPU/stack-heavy on-target and
+     * buys little at conversational VoIP rates. */
+    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
 
     omi_opus_encoder *e = calloc(1, sizeof(*e));
     if (e == NULL) {
