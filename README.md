@@ -247,6 +247,10 @@ skipped.
 
 Bring-up order, by risk (get something working early; leave silicon-only unknowns for last):
 
+0. **Incoming board inspection** — before any firmware, verify each board is alive and honestly
+   labelled: `tools/incoming-inspect.sh` (non-destructive chip/flash/eFuse read) then the
+   matching `tools/smoke-tests/` app (S3 PSRAM + 2.4 GHz radio; ESP32 A2DP sink). esptool alone
+   cannot confirm PSRAM or the radio — the smoke tests exist for exactly that gap.
 1. **Minimal 2-node broadcast voice link** — proves the audio path and validates **AEC +
    concealment** early, independent of mesh complexity. Start **half-duplex PTT** (sidesteps
    the same-shell echo loop — the PTT button's dev-primary role), then add AEC to unlock
@@ -458,5 +462,8 @@ hardware/
   enclosure/            # STL helmet mounts
 tools/
   web-flasher/          # WebSerial flash + binding-phrase config
+  incoming-inspect.sh   # per-board bench inspection (chip/flash/eFuse, non-destructive)
+  smoke-tests/          # standalone silicon bring-up: S3 PSRAM+radio, ESP32 A2DP sink
+  BRINGUP-CHECKLIST.md  # per-board procedure: inspect -> smoke test -> ready for firmware
 docs/
 ```

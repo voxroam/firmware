@@ -6,3 +6,10 @@ managed_components/
 *.bin
 *.elf
 *.map
+
+# hardware incoming-inspection output (contains device MACs)
+tools/inspection-logs/
+tools/inspection-log.csv
+
+# editor language-server cache
+.cache/
