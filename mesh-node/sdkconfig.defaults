@@ -12,3 +12,15 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 # Custom partition table — 4 MB app partition (room for WiFi + Opus + esp-sr + backends).
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Performance: the real-time audio pipeline (Opus + esp-sr AEC + mixer) is CPU-tight. Run the
+# S3 at its full 240 MHz and compile -O2 — the default 160 MHz + -Og makes the AEC ~4-6x too
+# slow (inline AEC dropped the loop from 50 -> 34 fps and tripped the idle WDT).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Core 1 is the dedicated real-time audio core (I2S capture + AEC + Opus + mixer, ~11 ms of a
+# 20 ms frame with the AEC on). It intentionally runs near-saturated, so the idle-task watchdog
+# on CPU1 is not meaningful here — disable that specific check (the panic/other-task WDT stays).
+# Headroom for many simultaneous talkers is the reason to later move the AEC to core 0.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n

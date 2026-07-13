@@ -95,7 +95,7 @@ static void audio_task(void *arg)
 
     /* Off-stack (single audio task) — leaves the 64 KB stack for Opus's deep VAR_ARRAYS. */
     static int16_t mic[OMI_FRAME_SAMPLES];
-    static int16_t ref[OMI_FRAME_SAMPLES];   /* speaker reference for AEC — wired when AEC lands */
+    static int16_t ref[OMI_FRAME_SAMPLES];   /* AEC reference = the frame last played to the speaker */
     static int16_t out[OMI_FRAME_SAMPLES];
     static uint8_t opus[OMI_VOICE_MAX_PAYLOAD];
     static uint8_t sealed[OMI_VOICE_MAX_PAYLOAD];
@@ -114,12 +114,17 @@ static void audio_task(void *arg)
     uint64_t mix_sum_us = 0;
     uint32_t mix_ticks = 0;
     int64_t  mix_max_us = 0;
+    uint64_t aec_sum_us = 0;   /* AEC process() cost — real-time CPU budget probe */
+    uint32_t aec_n = 0;
 
     for (;;) {
         /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
         int n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES);
         if (n == OMI_FRAME_SAMPLES && g_group_ok) {
-            aec.process(aec.ctx, mic, ref, n);   /* passthrough until esp-sr AEC lands */
+            int64_t a0 = esp_timer_get_time();
+            aec.process(aec.ctx, mic, ref, n);
+            aec_sum_us += (uint64_t)(esp_timer_get_time() - a0);
+            aec_n++;
             int ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES);
 
             /* Number of synthetic voice streams this board emits this frame, and the base
@@ -203,6 +208,7 @@ static void audio_task(void *arg)
             omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
             int64_t mdt = esp_timer_get_time() - m0;
             audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
+            memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference */
             st_dec += dn;
             st_conceal += cn;
             mix_sum_us += (uint64_t)mdt;
@@ -217,15 +223,17 @@ static void audio_task(void *arg)
             uint32_t drops = drops_now - drops_prev;   /* RX-queue overflow this second */
             drops_prev = drops_now;
             unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
+            unsigned aec_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;
             ESP_LOGI(TAG,
-                     "load: txf=%u rxok=%u rxdrop=%u | mix talk=%d dec=%u con=%u tick_us=%u/%u(20000) | %s off=%lldus",
+                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | %s off=%lldus",
                      (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
+                     aec_mean, mix_mean, (unsigned)mix_max_us,
                      omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
-                     mix_mean, (unsigned)mix_max_us,
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
                      (long long)ts.offset_us);
             st_tx = st_dec = st_conceal = st_rx_ok = 0;
             mix_sum_us = 0; mix_ticks = 0; mix_max_us = 0;
+            aec_sum_us = 0; aec_n = 0;
             st_t = now;
         }
     }

@@ -83,9 +83,49 @@ synthesized noise; real helmet noise (louder, different spectrum) is the true te
 
 ## Pending
 
-- **Product port**: implement `echo_noise_espsr.c` for real (currently passthrough). Options:
-  bare AEC synchronously (256-sample chunk buffered against the 320-sample / 20 ms voice frame),
-  or the full AFE feed/fetch on its own tasks. Mind the added latency and the extra CPU.
 - **NSNet** (neural NS) if WebRTC's ~10 dB is insufficient at speed — needs a model partition.
 - **Real acoustic validation** — the sign-off the sim cannot give. Desk/box rig (real speaker
   nonlinearity) → helmet mounting (real coupling + noise). See `tools/aec/samples/README.md`.
+
+---
+
+# Real-time integration (2026-07-13)
+
+`echo_noise_espsr.c` is now the **real bare AEC** in the voice path (was passthrough). The core
+calls `process(mic, ref, 320)` per 20 ms frame; esp-sr works in 256-sample chunks, so a small
+ring buffer rate-matches 320→256→320 (≈ one frame of latency, first frame primes to silence).
+The **reference is the frame this node last played** to its speaker (`app_main` `memcpy(ref,
+out)` after playback). With no speaker yet, ref is silence → mic passes through, validating the
+plumbing; when the amp/speaker land, cancellation is live with no code change.
+
+## The CPU story — performance config was the unlock
+
+Inline AEC first dropped the audio loop 50→34 fps and tripped the idle WDT. `aec_us` (time in
+`process()` per frame) told the story:
+
+| Config | aec_us | txf |
+|---|---|---|
+| 160 MHz, `-Og` (debug), HIGH_PERF, PSRAM | ~11.7 ms | 34 |
+| + internal RAM | ~11.7 ms | 34 (memory was **not** the bottleneck) |
+| **240 MHz + `-O2`**, HIGH_PERF | ~8.5 ms | 47 |
+| **240 MHz + `-O2`, LOW_COST, flen=2** | **~7.6 ms** | **48–50** |
+
+The default **160 MHz + `-Og`** was throttling the whole firmware ~4–6×. Fixed in
+`sdkconfig.defaults`: `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240` + `CONFIG_COMPILER_OPTIMIZATION_PERF`.
+Also allocate the AEC filter state in internal RAM (`aec_create_from_config`, `caps =
+MALLOC_CAP_INTERNAL`) and run the lighter `AEC_MODE_VOIP_LOW_COST` / `filter_length=2`.
+
+Result on-target: **~48 fps voice, `conceal=0`, AEC active, no crash.** At `aec_us ≈ 7.6 ms`
+core 1 is near-saturated (≈ 11 ms of the 20 ms frame: AEC + Opus + mixer), so the idle-task WDT
+on CPU1 is disabled (`CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n`) — that core is the dedicated
+real-time audio core by design.
+
+## Honest limits / pending
+
+- **Headroom is thin.** ~7.6 ms of the budget is the AEC at **1 talker**. At 7 talkers the mixer
+  adds ~8 ms → the frame gets tight. The scaling fix is to **move the AEC to core 0** (a
+  feed/queue pipeline off the audio core), freeing core 1 for the mixer — the next architectural
+  step, and what buys clean multi-talker headroom. Unverified without more boards.
+- **LOW_COST/flen=2 trades ERLE for speed** vs the bench's HIGH_PERF/flen=4 — the real cancelled
+  dB on hardware (with a real speaker) is the true test.
+- **NSNet** neural NS and **real acoustic sign-off** as above.

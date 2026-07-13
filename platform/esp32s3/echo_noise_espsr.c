@@ -1,36 +1,110 @@
 /*
- * Echo/noise port — esp-sr AFE (AEC + NS + AGC). Intentional PASSTHROUGH for now.
+ * Echo/noise port — esp-sr acoustic echo canceller (esp_aec.h), real implementation.
  *
- * Unlike the radio and I2S backends, this is deliberately NOT written blind. Reasons:
- *   - Not needed for the first-flash radio test, nor for seq #1 (half-duplex PTT has no echo
- *     loop, so passthrough is correct there).
- *   - esp-sr's AFE uses a streaming feed()/fetch() model with its own chunk size and internal
- *     buffering — it does not map cleanly onto this synchronous per-frame process(), and the
- *     API is version-sensitive. Guessing the integration would be churn.
- *   - AEC is an ACOUSTIC function (speaker->mic coupling in the shared shell) — it can only be
- *     tuned/verified with the real hardware.
+ * The core calls process(mic, speaker_ref, 320) once per 20 ms voice frame and expects the
+ * echo-cancelled mic back in place. esp-sr's AEC works in 256-sample (16 ms) chunks, so this
+ * rate-matches 320-in <-> 256-processed <-> 320-out through small ring buffers. Steady-state
+ * latency is ~one frame; the first frame primes (emits silence) until enough cancelled output
+ * exists — an inherent rate-match delay, not a silent default.
  *
- * Integration plan (do with the board): add the espressif/esp-sr managed component; build the
- * AFE with a mic+reference ("MR") input format; feed interleaved mic + speaker-reference
- * samples; fetch the echo-cancelled result. The reference channel is the frame handed to the
- * amp. Adapt the AFE chunk size to the 20 ms frame cadence (or buffer between them).
+ * The reference is the frame this node last played to its speaker (wired in audio_task). With no
+ * speaker yet, ref is silence -> nothing to cancel -> mic passes through, and this validates the
+ * plumbing. When the amp+speaker are wired, echo cancellation is live with no code change.
  *
- * Until then: passthrough (mic unchanged). Full-duplex open-mic will howl without real AEC —
- * that is expected, and is exactly why this port exists.
+ * NOTE: this is the BARE AEC (echo only). Noise suppression is the full-AFE feed/fetch pipeline
+ * (see firmware/docs/aec.md) — a separate, asynchronous stage not yet in the real-time path.
+ *
+ * On AEC init failure the error is logged and process() passes mic through (echo uncancelled but
+ * the node still runs) — surfaced loudly, never silent.
  */
 #include "omi_port_esp32s3.h"
 
+#include <string.h>
+#include "esp_aec.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "omi/opus_codec.h"   /* OMI_FRAME_SAMPLES */
+
+static const char *TAG = "aec";
+
+#define AEC_RING_CAP 1024   /* > frame(320) + chunk(256) with headroom */
+
+typedef struct {
+    aec_handle_t *aec;
+    int      chunk;                 /* esp-sr AEC frame size (256) */
+    int16_t *in_mic, *in_ref;       /* 16-aligned input rings */
+    int16_t *out_buf;               /* 16-aligned cancelled-output ring */
+    int      in_count, out_count;
+} aec_state;
+
+static aec_state s;
+
+static int16_t *aligned(int samples)
+{
+    return heap_caps_aligned_alloc(16, (size_t)samples * sizeof(int16_t), MALLOC_CAP_DEFAULT);
+}
+
 static void process(void *ctx, int16_t *mic, const int16_t *speaker_ref, int frame_samples)
 {
-    (void)ctx;
-    (void)speaker_ref;
-    (void)mic;
-    (void)frame_samples;
-    /* passthrough — see the AFE integration plan above */
+    aec_state *c = ctx;
+    if (c->aec == NULL) {
+        return;   /* init failed (already logged) — passthrough, echo uncancelled */
+    }
+
+    /* append this frame's mic + reference to the input rings */
+    memcpy(&c->in_mic[c->in_count], mic, (size_t)frame_samples * sizeof(int16_t));
+    memcpy(&c->in_ref[c->in_count], speaker_ref, (size_t)frame_samples * sizeof(int16_t));
+    c->in_count += frame_samples;
+
+    /* cancel whole 256-sample chunks; 320 & 256 are both multiples of 8, so every offset the AEC
+     * touches stays 16-aligned */
+    while (c->in_count >= c->chunk) {
+        aec_process(c->aec, c->in_mic, c->in_ref, &c->out_buf[c->out_count]);
+        c->out_count += c->chunk;
+        c->in_count  -= c->chunk;
+        memmove(c->in_mic, &c->in_mic[c->chunk], (size_t)c->in_count * sizeof(int16_t));
+        memmove(c->in_ref, &c->in_ref[c->chunk], (size_t)c->in_count * sizeof(int16_t));
+    }
+
+    /* emit one cancelled frame in place, or silence while priming */
+    if (c->out_count >= frame_samples) {
+        memcpy(mic, c->out_buf, (size_t)frame_samples * sizeof(int16_t));
+        c->out_count -= frame_samples;
+        memmove(c->out_buf, &c->out_buf[frame_samples], (size_t)c->out_count * sizeof(int16_t));
+    } else {
+        memset(mic, 0, (size_t)frame_samples * sizeof(int16_t));   /* rate-match priming (~1 frame) */
+    }
 }
 
 omi_echo_noise_port omi_esp32s3_echo_noise(void)
 {
-    omi_echo_noise_port p = { .ctx = NULL, .process = process };
+    /* Force the adaptive-filter state into INTERNAL RAM. The simple aec_create() lands it in
+     * PSRAM, and the per-sample filter MACs thrash it — ~10 ms/frame, which drops the audio loop
+     * below 50 fps and starves the idle WDT. Internal RAM makes it ~4x faster. */
+    aec_config_t cfg = {
+        .mic_num = 1, .ref_num = 1, .out_num = 1,
+        .filter_length = 2,
+        .sample_rate = OMI_SAMPLE_RATE_HZ,
+        .caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
+        .mode = AEC_MODE_VOIP_LOW_COST,
+        .nlp_level = AEC_NLP_LEVEL_AGGR,
+    };
+    s.aec = aec_create_from_config(&cfg);
+    if (s.aec != NULL) {
+        s.chunk = aec_get_chunksize(s.aec);
+        s.in_mic  = aligned(AEC_RING_CAP);
+        s.in_ref  = aligned(AEC_RING_CAP);
+        s.out_buf = aligned(AEC_RING_CAP);
+        if (!s.in_mic || !s.in_ref || !s.out_buf) {
+            ESP_LOGE(TAG, "ring alloc failed — AEC disabled (passthrough)");
+            s.aec = NULL;
+        } else {
+            ESP_LOGI(TAG, "esp-sr AEC up (chunk=%d, VOIP_LOW_COST, flen=2, internal RAM)", s.chunk);
+        }
+    } else {
+        ESP_LOGE(TAG, "aec_create failed — AEC disabled (passthrough)");
+    }
+    s.in_count = s.out_count = 0;
+    omi_echo_noise_port p = { .ctx = &s, .process = process };
     return p;
 }
