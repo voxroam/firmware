@@ -7,6 +7,11 @@
 #   idf.py build
 cmake_minimum_required(VERSION 3.16)
 
+# Hardware target for this node build (see ../targets/). This repo's node is the reference
+# DevKitC digital board; build another with -DOMI_BOARD=xiao-digital (or devkitc-analog).
+# Explicit selection, not a silent default — the platform component errors if this is unset.
+set(OMI_BOARD "devkitc-digital" CACHE STRING "OMI hardware board target (targets/board_*.h)")
+
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/../core"
     "${CMAKE_CURRENT_SOURCE_DIR}/../platform/esp32s3"
