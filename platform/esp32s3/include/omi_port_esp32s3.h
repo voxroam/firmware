@@ -15,4 +15,9 @@ omi_radio_port      omi_esp32s3_radio(void);       /* stub: ESP-NOW */
 omi_audio_port      omi_esp32s3_audio(void);       /* stub: I2S */
 omi_echo_noise_port omi_esp32s3_echo_noise(void);  /* stub: esp-sr AFE */
 
+/* Arrival timestamp (esp_timer µs) of the datagram from the last radio receive() — a
+ * device-specific measurement hook for soft-TDMA jitter, outside the portable interface. */
+#include <stdint.h>
+int64_t omi_esp32s3_radio_last_rx_us(void);
+
 #endif /* OMI_PORT_ESP32S3_H */

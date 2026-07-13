@@ -44,6 +44,10 @@ static omi_group g_group;
 static bool      g_group_ok;
 static uint8_t   g_self_uid;
 
+/* Master election: start as master; stand down when a lower-UID beacon is heard (audio_task RX).
+ * mesh_task beacons only while master. Simple bool — a one-cycle race on stand-down is benign. */
+static volatile bool g_is_master = true;
+
 /* Platform ports — initialized ONCE in app_main (single-threaded). The _start routines behind
  * these are not safe to call concurrently from both tasks (racing esp_wifi_init aborts). */
 static omi_radio_port      g_radio;
@@ -61,6 +65,9 @@ static void audio_task(void *arg)
     omi_audio_port      audio = g_audio;
     omi_echo_noise_port aec   = g_aec;
     omi_radio_port      radio = g_radio;
+
+    omi_timesync ts;
+    omi_timesync_init(&ts);
 
     omi_opus_encoder *enc = omi_opus_encoder_create();
     omi_opus_decoder *dec = omi_opus_decoder_create();
@@ -91,6 +98,13 @@ static void audio_task(void *arg)
     uint32_t st_tx = 0, st_dec = 0, st_conceal = 0;
     int64_t  st_t = esp_timer_get_time();
 
+    /* Soft-TDMA jitter measurement: inter-arrival of the peer's voice frames, timestamped at the
+     * ESP-NOW RX callback (true arrival). Nominal 20 ms; report mean + worst deviation per second. */
+    int64_t  prev_voice_us = 0;
+    uint32_t jit_n = 0;
+    uint64_t jit_sum_iat = 0;
+    int64_t  jit_maxdev = 0;
+
     for (;;) {
         /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
         int n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES);
@@ -117,13 +131,24 @@ static void audio_task(void *arg)
             tx_seq++;
         }
 
-        /* ---- RX drain: dispatch beacon vs voice by length; feed the jitter buffer ---- */
+        /* ---- RX drain: beacon (timesync/election) vs voice (jitter + jitter buffer) ---- */
         int rn;
         while ((rn = radio.receive(radio.ctx, rx, sizeof(rx))) > 0) {
+            int64_t rx_us = omi_esp32s3_radio_last_rx_us();   /* true arrival (RX callback) */
+
             if (rn == (int)OMI_BEACON_WIRE_LEN) {
-                /* peer presence / future timesync + slots — no-op for now */
+                omi_beacon b;
+                if (omi_beacon_decode(rx, (size_t)rn, &b) == 0) {
+                    if (b.master_id < g_self_uid) {
+                        g_is_master = false;                    /* lower UID present → stand down */
+                    }
+                    if (!g_is_master) {
+                        omi_timesync_on_beacon(&ts, b.master_time_us, (uint64_t)rx_us);
+                    }
+                }
                 continue;
             }
+
             omi_voice_frame rf;
             if (omi_voice_frame_decode(rx, (size_t)rn, &rf) != 0) {
                 continue;
@@ -135,6 +160,15 @@ static void audio_task(void *arg)
                 if (omi_jitter_push(&jb, rf.sequence_num, plain, (uint8_t)pl)) {
                     pushes++;
                 }
+                /* soft-TDMA jitter: inter-arrival of accepted peer frames vs 20 ms nominal */
+                if (prev_voice_us != 0) {
+                    int64_t dev = (rx_us - prev_voice_us) - 20000;
+                    if (dev < 0) dev = -dev;
+                    jit_sum_iat += (uint64_t)(rx_us - prev_voice_us);
+                    jit_n++;
+                    if (dev > jit_maxdev) jit_maxdev = dev;
+                }
+                prev_voice_us = rx_us;
             }
         }
 
@@ -162,9 +196,14 @@ static void audio_task(void *arg)
         /* ---- 1 Hz bring-up stats (lets a headless bench confirm frames flow) ---- */
         int64_t now = esp_timer_get_time();
         if (now - st_t >= 1000000) {
-            ESP_LOGI(TAG, "voice: tx=%u/s  rx decoded=%u conceal=%u",
-                     (unsigned)st_tx, (unsigned)st_dec, (unsigned)st_conceal);
+            unsigned mean = jit_n ? (unsigned)(jit_sum_iat / jit_n) : 0;
+            ESP_LOGI(TAG,
+                     "voice: tx=%u rx=%u conceal=%u | %s off=%lldus | iat mean=%uus maxdev=%uus n=%u",
+                     (unsigned)st_tx, (unsigned)st_dec, (unsigned)st_conceal,
+                     omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
+                     (long long)ts.offset_us, mean, (unsigned)jit_maxdev, (unsigned)jit_n);
             st_tx = st_dec = st_conceal = 0;
+            jit_n = 0; jit_sum_iat = 0; jit_maxdev = 0;
             st_t = now;
         }
     }
@@ -183,14 +222,16 @@ static void mesh_task(void *arg)
 
     uint8_t wire[OMI_BEACON_WIRE_LEN];
     for (;;) {
-        omi_beacon b = {
-            .master_id = g_self_uid,
-            .epoch = 0,
-            .master_time_us = clk.now_us(clk.ctx),
-        };
-        omi_beacon_encode(&b, wire, sizeof(wire));
-        radio.broadcast(radio.ctx, wire, sizeof(wire));
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (g_is_master) {
+            omi_beacon b = {
+                .master_id = g_self_uid,
+                .epoch = 0,
+                .master_time_us = clk.now_us(clk.ctx),
+            };
+            omi_beacon_encode(&b, wire, sizeof(wire));
+            radio.broadcast(radio.ctx, wire, sizeof(wire));
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));   /* 10 Hz beacon → faster timesync convergence */
     }
 }
 

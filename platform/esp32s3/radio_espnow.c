@@ -16,6 +16,7 @@
 #include "esp_wifi.h"
 #include "esp_now.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -30,10 +31,12 @@ static const uint8_t BROADCAST_MAC[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 typedef struct {
     uint8_t data[ESPNOW_MAX_LEN];
     uint8_t len;
+    int64_t rx_us;   /* arrival timestamp taken in the Wi-Fi RX callback (true, not drain time) */
 } rx_item_t;
 
 static QueueHandle_t s_rx_queue;
 static bool s_started;
+static int64_t s_last_rx_us;   /* arrival time of the most recently receive()'d datagram */
 
 static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
@@ -44,8 +47,16 @@ static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int le
     rx_item_t item;
     memcpy(item.data, data, (size_t)len);
     item.len = (uint8_t)len;
+    item.rx_us = esp_timer_get_time();   /* stamp at actual arrival, before queueing */
     /* Drop if full — unacked broadcast has no backpressure. */
     (void)xQueueSend(s_rx_queue, &item, 0);
+}
+
+/* Arrival timestamp (esp_timer µs) of the datagram returned by the last receive() call.
+ * Device-specific measurement hook (not part of the portable omi_radio_port) for TDMA jitter. */
+int64_t omi_esp32s3_radio_last_rx_us(void)
+{
+    return s_last_rx_us;
 }
 
 static int broadcast(void *ctx, const uint8_t *data, size_t len)
@@ -69,6 +80,7 @@ static int receive(void *ctx, uint8_t *buf, size_t buf_cap)
         return -1;
     }
     memcpy(buf, item.data, item.len);
+    s_last_rx_us = item.rx_us;
     return item.len;
 }
 
