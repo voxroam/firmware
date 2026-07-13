@@ -1,0 +1,94 @@
+# Soft-TDMA jitter on ESP-NOW — bench measurement
+
+Two ESP32-S3-WROOM-1U nodes, full-duplex Opus voice over ESP-NOW broadcast (STA mode,
+channel 1, `WIFI_PS_NONE`), 20 ms frames. One node runs the shared clock; the other
+disciplines to it via the beacon EMA (`omi/timesync`). Frame arrival timestamped in the
+Wi-Fi RX callback (`recv_cb`, `esp_timer_get_time()`), inter-arrival deviation from the
+20 ms period reported once/second as `iat maxdev`.
+
+## What was tested
+
+The locked design assumes time-synchronized TDMA slots buy two things: (a) precise arrival
+timing and (b) collision avoidance. This measures whether app-level slot-gating of
+`esp_now_send()` can deliver (a) — i.e. whether the frame-arrival jitter is driven by
+CSMA contention between nodes (which slotting removes) or by something below our code.
+
+Isolation experiment: gate voice TX on master status so exactly one node transmits into an
+otherwise idle channel (the slave goes RX-only). Compare its arrival jitter to the
+both-transmitting case.
+
+## Numbers
+
+| Config | Transmitters | contention | `iat maxdev` | Loss (`conceal`) |
+|---|---|---|---|---|
+| Both TX (steady state) | 2 | yes | ~5.5–9.9 ms | 0 |
+| Master only, slave RX-only | 1 | none | ~10–11 ms | 0 |
+
+Timesync in both configs: offset stable to ~±100–200 µs, drift ~130 µs over 15 s. (Absolute
+offset magnitude just reflects the boot-time gap between boards; only stability matters.)
+
+Full frame rate in both configs (`rx=51/s`), zero concealment — no frames lost, they arrive
+spread ±10 ms around the 20 ms period.
+
+## Conclusion
+
+**Removing contention did not reduce jitter** (single transmitter is if anything marginally
+worse, within run-to-run noise). The ±10 ms arrival jitter is **intrinsic to the ESP-NOW /
+Wi-Fi-stack path** — the interval between `esp_now_send()` and actual over-the-air TX (MAC
+DIFS + backoff, scheduled by the Wi-Fi task on the other core) plus RX-callback delivery
+latency — all **below** where firmware runs.
+
+Implications, in order of importance:
+
+1. **App-level soft-TDMA cannot tighten arrival timing on ESP-NOW.** The jitter floor
+   (~10 ms) sits under `esp_now_send()`; no amount of scheduling *when we call it* moves it.
+   Precise slotting is off the table on this radio.
+2. **The jitter buffer is mandatory and sufficient at this scale.** 60 ms depth absorbs the
+   ±10 ms cleanly (`conceal=0`) in every config. This is the real jitter defense, not slots.
+3. **Timesync works and is worth keeping** — locks to sub-ms and stays there. It remains the
+   foundation for *coarse* channel-time allocation (see below), just not for tight timing.
+4. **At 2 nodes, contention is a non-problem.** No loss with or without it. TDMA's actual
+   job — preventing channel saturation / RX-queue overflow when many nodes talk at once —
+   is **not exercised by 2 boards** and cannot be measured here.
+
+## Roadmap correction
+
+The premise behind "time-synchronized TDMA slots for the core group" was slotting → timing
+precision + collision avoidance. The bench falsifies the first (stack floor ~10 ms) and
+cannot yet test the second (needs many simultaneous talkers). What is proven to carry the
+2-node link: **timesync + jitter buffer, no TDMA**. Slot-gated TX was therefore *not* built —
+it would code to a hypothesis this measurement rejects.
+
+TDMA is not dead; it is **re-scoped** from "precise slots" to "coarse channel-time
+allocation to prevent saturation at 6–8 talkers," and **deferred until that regime is
+testable**.
+
+## What re-assessment needs
+
+Two distinct things are gated on board count — they are not the same test:
+
+- **The TDMA / saturation question** (does uncoordinated broadcast overflow the channel or
+  the RX queue, and does coarse slotting prevent it?). This bites only near the design
+  ceiling. Back-of-envelope: `RX_QUEUE_DEPTH = 8`, the audio task drains the queue once per
+  20 ms; with `N` nodes a receiver sees `(N-1) × 50` fps ⇒ `(N-1)` frames per drain window.
+  - 2 nodes → 1 frame/window (measured: no loss).
+  - 4 nodes → 3 frames/window — still well under depth 8; **likely still `conceal=0`**, so
+    4 boards probably shows *nothing* on this axis.
+  - 6 nodes → 5/window; **8 nodes → 7/window ≈ the depth-8 limit** — this is where loss
+    onset and the TDMA payoff should appear.
+  ⇒ A real answer needs **6–8 physical boards**, not 4.
+  - Cheaper alternative that needs no new boards: **synthetic multi-stream load** — have each
+    of the 2 boards emit `k` frames per 20 ms tagged with distinct source UIDs, raising
+    aggregate channel load and RX rate to mimic `2k` nodes. Tests the airtime / RX-queue
+    cliff (the actual TDMA question) directly; does **not** test spatial topology or relay.
+
+- **The mesh routing question** (relay hop-limit, self-heal on node drop). Needs a topology
+  where not every node hears every other, forcing a relay path, plus a spare for the path to
+  re-route through when one drops. Minimum **4 boards**, physically placed (or RF-attenuated)
+  so the graph is not fully connected. 4 boards unblocks *this*, but — per the arithmetic
+  above — will not yet trigger channel saturation.
+
+**Summary:** 4 boards is the minimum to start the *routing / self-heal* work, and the first
+point where >2 simultaneous talkers exist at all — but the *TDMA-necessity* measurement needs
+**6–8 boards** (or synthetic multi-stream load on the 2 in hand) to reach the saturation
+regime where slots would earn their place.
