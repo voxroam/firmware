@@ -39,6 +39,19 @@ Sources are 8 kHz (the bench rate); the demo upsamples to the 16 kHz AEC rate fo
 - **Noise** (noisy file only) +6 dB voice-over-noise SNR, added to the **mic only** — not the
   reference — so AEC cannot cancel it; only the noise-suppression stage can attenuate it.
 
+## Using a real noise recording instead of the synth bed
+
+The synth bed is a guess. To substitute a real recording (e.g. GoPro riding audio), set
+`OMI_NOISE_WAV` to a **16 kHz mono** WAV when running the demo:
+
+    ffmpeg -i ride.mp4 -ac 1 -ar 16000 -ss 300 -t 40 noise16.wav
+    OMI_NOISE_WAV=noise16.wav ./aec_echo_demo near.wav far.wav out.wav -6 6
+
+Caveat: a GoPro mic is wind-*exposed* (bike/chin mount), while the helmet intercom mic is
+sheltered near the mouth — so GoPro noise likely *overstates* wind versus what the intercom mic
+gets. Real, but a harsher/different mic position. Such recordings are kept **local, not
+committed** (personal footage, and the repo is public).
+
 ## Honest limits
 
 The simulation reproduces a **linear echo path + a memoryless nonlinearity + a plausible noise

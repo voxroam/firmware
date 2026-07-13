@@ -124,7 +124,25 @@ int main(int argc, char **argv)
         double r_near0 = rms(near, n);
         double noise_rms = r_near0 / pow(10.0, snr_db / 20.0);
         noise = malloc((size_t)n * sizeof(int16_t));
-        make_noise(noise, n, noise_rms, 0xC0FFEEu);
+        /* OMI_NOISE_WAV=<file> uses a REAL 16 kHz mono noise recording (e.g. GoPro riding audio)
+         * tiled to length; otherwise the synthesized bed. No silent resample — a wrong rate errors. */
+        const char *nwav = getenv("OMI_NOISE_WAV");
+        if (nwav) {
+            int16_t *src = NULL; uint32_t nr = 0;
+            long m = omi_wav_read(nwav, &src, &nr);
+            if (m <= 0)        { fprintf(stderr, "noise wav read failed: %s\n", nwav); return 1; }
+            if (nr != 16000)   { fprintf(stderr, "noise wav must be 16 kHz mono (got %u Hz)\n", nr); return 1; }
+            for (long i = 0; i < n; i++) noise[i] = src[i % m];  /* tile */
+            double r = rms(noise, n), sc = (r > 0) ? noise_rms / r : 0;
+            for (long i = 0; i < n; i++) {
+                double v = noise[i] * sc;
+                noise[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+            }
+            free(src);
+            printf("noise source: %s (real recording, tiled to length)\n", nwav);
+        } else {
+            make_noise(noise, n, noise_rms, 0xC0FFEEu);
+        }
         for (long i = 0; i < n; i++) {
             int v = (int)mic[i] + (int)noise[i];
             if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
