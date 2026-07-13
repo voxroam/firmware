@@ -27,6 +27,8 @@ idf_component_register(
         "radio_espnow.c"
         "audio_i2s.c"
         "echo_noise_espsr.c"
+        "bridge_in.c"
+        "board_info.c"
     INCLUDE_DIRS "include" "${CMAKE_CURRENT_SOURCE_DIR}/../../targets"
     REQUIRES core esp_timer esp_wifi esp_driver_i2s esp_driver_gpio
 )

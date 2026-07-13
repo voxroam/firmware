@@ -20,6 +20,7 @@
 #include "freertos/ringbuf.h"
 #include "nvs_flash.h"
 #include "esp_err.h"
+#include "esp_app_desc.h"
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
@@ -179,7 +180,12 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
     }
-    printf("\n===== voxroam consumer-link =====\n");
+    /* Boot banner — identifies the board + firmware over USB serial (two boards, two ports). */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    printf("\n########## voxroam · consumer-link (phone A2DP) ##########\n");
+    printf("board:  wroom-32 (classic ESP32)    target: %s\n", CONFIG_IDF_TARGET);
+    printf("fw:     %s    built %s %s\n", desc->version, desc->date, desc->time);
+    printf("#########################################################\n\n");
     if (strcmp(CONFIG_IDF_TARGET, "esp32") != 0) {
         printf("[FATAL] built for %s — A2DP/Classic BT needs the classic ESP32. `idf.py set-target esp32`\n",
                CONFIG_IDF_TARGET);

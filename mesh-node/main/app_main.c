@@ -25,6 +25,7 @@
 #include "nvs_flash.h"
 #include "esp_netif.h"
 #include "esp_event.h"
+#include "esp_app_desc.h"
 
 #include "omi/ports.h"
 #include "omi/timesync.h"
@@ -67,6 +68,45 @@ static omi_radio_port      g_radio;
 static omi_audio_port      g_audio;
 static omi_echo_noise_port g_aec;
 static omi_clock_port      g_clock;
+
+/* Stage-B phone bridge: fold the consumer-link's decoded phone audio (S3 I2S1 slave RX) into the
+ * mesh mix. Ducked under intercom voice by a smoothed gain — fast attack (~50 ms) when a talker
+ * appears, slow release (~300 ms) when they stop — so nav/call audio drops under speech without
+ * pumping; intercom voice itself never ducks. PRIO-gated: nothing is mixed unless the consumer-link
+ * signals it is streaming. Called BEFORE the AEC-reference copy so the reference includes the phone
+ * audio the speaker actually plays, and the AEC cancels phone echo too. */
+#define DUCK_UNITY    32768   /* Q15 gain = 1.0 (phone at full level) */
+#define DUCK_FLOOR     5800   /* ~-15 dB: phone under active intercom */
+#define DUCK_ATTACK   10800   /* per-frame Q15 step DOWN toward FLOOR (~2.5 frames ≈ 50 ms) */
+#define DUCK_RELEASE   1800   /* per-frame Q15 step UP toward UNITY  (~15 frames ≈ 300 ms) */
+
+/* Bridge activity, sampled by the 1 Hz stats: frames with PRIO asserted, and real (non-padded)
+ * samples pulled from I2S1 — the direct "phone audio is reaching the S3" signal. */
+static uint32_t g_br_frames;
+static uint32_t g_br_samples;
+
+static void mix_phone_bridge(int16_t *out, bool voice_present)
+{
+    static int32_t duck = DUCK_UNITY;               /* smoothed duck gain, Q15, persists across frames */
+    static int16_t phone[OMI_FRAME_SAMPLES];
+
+    if (!omi_esp32s3_bridge_active()) {
+        duck = DUCK_UNITY;                          /* phone not streaming → reset, mix nothing */
+        return;
+    }
+    int have = omi_esp32s3_bridge_read(phone, OMI_FRAME_SAMPLES);   /* non-blocking, silence-padded */
+    g_br_frames++;
+    g_br_samples += (uint32_t)have;
+
+    int32_t target = voice_present ? DUCK_FLOOR : DUCK_UNITY;
+    if (duck > target)      { duck -= DUCK_ATTACK;  if (duck < target) duck = target; }
+    else if (duck < target) { duck += DUCK_RELEASE; if (duck > target) duck = target; }
+
+    for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
+        int32_t s = (int32_t)out[i] + (((int32_t)phone[i] * duck) >> 15);
+        out[i] = (int16_t)(s > 32767 ? 32767 : (s < -32768 ? -32768 : s));
+    }
+}
 
 /* Audio path — full-duplex voice over the mesh, plus RX drain + playout. Core 1.
  * Owns the codec, dedup, and jitter buffer (single task → no locking). */
@@ -207,8 +247,9 @@ static void audio_task(void *arg)
             int64_t m0 = esp_timer_get_time();
             omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
             int64_t mdt = esp_timer_get_time() - m0;
+            mix_phone_bridge(out, dn > 0);   /* Stage-B: fold in phone audio (ducked), before AEC ref */
             audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
-            memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference */
+            memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference (incl. phone) */
             st_dec += dn;
             st_conceal += cn;
             mix_sum_us += (uint64_t)mdt;
@@ -225,15 +266,18 @@ static void audio_task(void *arg)
             unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
             unsigned aec_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;
             ESP_LOGI(TAG,
-                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | %s off=%lldus",
+                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u | %s off=%lldus",
                      (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
                      aec_mean, mix_mean, (unsigned)mix_max_us,
                      omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
+                     omi_esp32s3_bridge_active() ? "STREAM" : "idle",
+                     (unsigned)g_br_frames, (unsigned)g_br_samples,
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
                      (long long)ts.offset_us);
             st_tx = st_dec = st_conceal = st_rx_ok = 0;
             mix_sum_us = 0; mix_ticks = 0; mix_max_us = 0;
             aec_sum_us = 0; aec_n = 0;
+            g_br_frames = 0; g_br_samples = 0;
             st_t = now;
         }
     }
@@ -267,7 +311,12 @@ static void mesh_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "open-mesh-intercom mesh-node boot (ESP32-S3)");
+    /* Boot banner — identifies the board + firmware over USB serial (two boards, two ports). */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    printf("\n########## voxroam · mesh-node (intercom) ##########\n");
+    printf("board:  %s    target: %s\n", omi_esp32s3_board_name(), CONFIG_IDF_TARGET);
+    printf("fw:     %s    built %s %s\n", desc->version, desc->date, desc->time);
+    printf("####################################################\n\n");
 
 #ifdef AEC_TEST
     /* Build with -DAEC_TEST=1: run the esp-sr AEC/ERLE bench instead of the mesh (no radio/audio,
@@ -315,6 +364,7 @@ void app_main(void)
     g_radio = omi_esp32s3_radio();          /* Wi-Fi + ESP-NOW */
     g_audio = omi_esp32s3_audio();          /* I2S full-duplex */
     g_aec   = omi_esp32s3_echo_noise();     /* passthrough for now */
+    omi_esp32s3_bridge_start();             /* Stage-B: I2S1 slave RX from the consumer-link (phone audio) */
     ESP_LOGI(TAG, "ports up: clock now_us=%llu", (unsigned long long)g_clock.now_us(g_clock.ctx));
 
     /* Dual-core split: audio+voice on core 1 (Opus VAR_ARRAYS need ~64 KB), mesh on core 0. */

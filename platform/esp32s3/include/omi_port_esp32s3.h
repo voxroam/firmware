@@ -8,6 +8,8 @@
 #ifndef OMI_PORT_ESP32S3_H
 #define OMI_PORT_ESP32S3_H
 
+#include <stdbool.h>
+#include <stdint.h>
 #include "omi/ports.h"
 
 omi_clock_port      omi_esp32s3_clock(void);       /* real: esp_timer */
@@ -23,5 +25,15 @@ int64_t omi_esp32s3_radio_last_rx_us(void);
 /* Cumulative count of frames dropped at the RX queue (full → overflow) — the direct
  * saturation signal for the synthetic multi-stream load sweep. */
 uint32_t omi_esp32s3_radio_rx_drops(void);
+
+/* Stage-B consumer-link bridge (I2S1 slave RX from the classic-ESP32 A2DP node). Outside the
+ * portable omi/ports.h vtable — it is a second, device-specific audio input the playout tick
+ * folds into the mesh mix (ducked, PRIO-gated). See bridge_in.c. */
+void omi_esp32s3_bridge_start(void);                 /* init I2S1 slave RX + PRIO_IN GPIO (once) */
+bool omi_esp32s3_bridge_active(void);                /* PRIO asserted → phone audio is streaming */
+int  omi_esp32s3_bridge_read(int16_t *dst, int n);   /* non-blocking frame read; silence-pads underrun */
+
+/* Selected board target name (OMI_BOARD_NAME), for the boot banner / board identification. */
+const char *omi_esp32s3_board_name(void);
 
 #endif /* OMI_PORT_ESP32S3_H */
