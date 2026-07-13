@@ -50,17 +50,42 @@ Caveats, in order of importance:
    stronger speaker nonlinearity, time-varying coupling, speech reference with spectral gaps —
    will give **less** (good real-world AEC is typically ~20–40 dB). This number proves the
    wiring and convergence; it is **not** a hardware promise.
-2. **The noise case (9.5 dB) is a metric artifact, not AEC failure.** The bare AEC removes
-   *echo*, not *noise*; with noise in the mic the output still contains the noise, so the
-   total-output ERLE is noise-limited. Echo cancellation itself is unaffected. Attenuating the
-   riding noise needs the **noise-suppression** stage (the full AFE), which is a separate
-   integration (and hit the crash above) — pending.
+2. **The bare-AEC noise case (9.5 dB) is a metric artifact.** The bare AEC removes *echo*, not
+   *noise*; with noise in the mic the total-output ERLE is noise-limited. Echo cancellation
+   itself is unaffected. Attenuating the noise is the noise-suppression stage's job — see the
+   full AFE below.
+
+## Full AFE (AEC + noise suppression)
+
+The full AFE pipeline adds WebRTC noise suppression after the AEC:
+`[input] -> AEC(VOIP_HIGH_PERF, NLP_ON) -> NS(WebRTC) -> [output]`. Built via
+`afe_config_init("MR", NULL, AFE_TYPE_VC, AFE_MODE_HIGH_PERF)` with `wakenet/vad/agc` off,
+`aec_init` + `ns_init` on, `afe_ns_mode = AFE_NS_MODE_WEBRTC` (no neural model → no model
+partition), buffers in PSRAM.
+
+Two integration lessons (both cost a crash/hang):
+- The **AFE-wrapped standalone AEC (`esp_afe_aec.h`) crashes on create** — use the bare
+  `esp_aec.h`, or the full AFE.
+- The full AFE processes in its **own internal task**, so **feed and fetch must run on separate
+  caller tasks** — driving both from one task **deadlocks** (fetch waits for output that needs a
+  feed the same blocked task can't do). Here: feed on core 0, fetch on core 1.
+
+| Case | reduction |
+|---|---|
+| echo only | ≥60 dB (output ≈ silence — echo gone, no near speech to keep) |
+| noise only (WebRTC NS) | **9.4 dB** |
+| echo + noise | 11.0 dB |
+
+**Noise suppression works — ~9–11 dB.** That is the *WebRTC* NS; the neural **NSNet**
+(`AFE_NS_MODE_NET`) typically does more (~15–20 dB) but needs a model partition — a later option
+if 9–11 dB is not enough at real riding-noise levels. As with the AEC numbers, these are on
+synthesized noise; real helmet noise (louder, different spectrum) is the true test.
 
 ## Pending
 
-- **Noise suppression** via the full AFE (`afe_config` with `se_init`) — resolve the AFE-task
-  crash, or run the AFE in its intended feed/fetch task model.
-- **Product port**: implement `echo_noise_espsr.c` for real (currently passthrough) with the
-  256-sample chunk buffered against the 320-sample (20 ms) voice frame; mind the added latency.
+- **Product port**: implement `echo_noise_espsr.c` for real (currently passthrough). Options:
+  bare AEC synchronously (256-sample chunk buffered against the 320-sample / 20 ms voice frame),
+  or the full AFE feed/fetch on its own tasks. Mind the added latency and the extra CPU.
+- **NSNet** (neural NS) if WebRTC's ~10 dB is insufficient at speed — needs a model partition.
 - **Real acoustic validation** — the sign-off the sim cannot give. Desk/box rig (real speaker
   nonlinearity) → helmet mounting (real coupling + noise). See `tools/aec/samples/README.md`.
