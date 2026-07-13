@@ -228,6 +228,36 @@ actually costs effort.
 
 ---
 
+## Board targets
+
+Pins are **not** hard-coded in the backends. `targets/board_*.h` holds one pin map per board;
+the build selects it with `-DOMI_BOARD=<name>` (`mesh-node` sets `devkitc-digital` explicitly),
+and `platform/esp32s3/` errors if no board is set — there is no default pin map, because a wrong
+pin on the wrong board is a silent hardware failure.
+
+The hardware BOM variants map onto the firmware like this — **the code axis is the audio
+front-end, not the board**:
+
+| Node variant | Pin map (`targets/`) | Audio backend | Rest of firmware |
+|---|---|---|---|
+| `devkitc-digital` (reference) | `board_devkitc_digital.h` | passive I2S — `audio_i2s.c` | — |
+| `xiao-digital` | `board_xiao_digital.h` | **same** `audio_i2s.c` | *identical* |
+| `devkitc-analog` | `board_devkitc_analog.h` | ES8388 codec — `audio_es8388.c` *(TODO)* | *identical* |
+
+`devkitc-digital` and `xiao-digital` share **100% of firmware logic** — they differ only in the
+pin header (and the LED type: RGB vs single-color). The one genuine new adapter is the **ES8388
+codec backend** for the analog front-end (I2C register init + MCLK); until it exists, the digital
+backend `#error`s if built for that board rather than driving codec pins as raw I2S. `core/`
+(mesh, Opus, AEC policy, jitter, mixer) and the radio / clock / echo-noise ports are identical
+across all three.
+
+The **consumer link** is a separate MCU firmware (`consumer-link/`): one classic-ESP32 A2DP-sink
+program covers both the WROOM-32 (devkitc variants) and the QT Py ESP32 Pico (xiao variant) —
+both are classic ESP32 — differing only by the priority-out GPIO (22 vs 13); the I2S pins are
+identical (26/25/27).
+
+---
+
 ## MAC / protocol
 
 ### Build sequencing: incremental bring-up toward the mesh
@@ -456,7 +486,7 @@ honestly rather than hiding them behind optimistic specs.
 firmware/
   mesh-node/            # group-comms radio + voice DSP + mixer + TDMA MAC
   consumer-link/        # Bluetooth A2DP/HFP sink + priority signalling
-targets/                # JSON board definitions (MCU, radio, codec, pin maps)
+  targets/              # board pin-map headers (board_*.h, selected by -DOMI_BOARD)
 hardware/
   schematics/           # KiCad + PDF
   enclosure/            # STL helmet mounts

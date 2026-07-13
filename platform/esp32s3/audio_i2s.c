@@ -1,6 +1,7 @@
 /*
- * Audio port — I2S full-duplex, 16 kHz mono. Pins per wiring.md: BCLK=42, WS=41,
- * DIN=21 (INMP441), DOUT=14 (MAX98357A); GPIO11 drives the amp SD_MODE (high = enabled, Left).
+ * Audio port — I2S full-duplex, 16 kHz mono, passive-I2S digital front-end
+ * (INMP441 mic + MAX98357A amp). Pins come from the selected board target
+ * (targets/board_*.h via omi_board.h), not hard-coded here.
  *
  * INMP441 capture pipeline validated on bench 2026-07-12 with both mics
  * (tools/smoke-tests/mic-check). The mic outputs 24-bit MSB-first samples in a 32-bit slot AND
@@ -16,13 +17,17 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 
+#include "omi_board.h"
+
+/* This file is the passive-I2S (INMP441 + MAX98357A) backend. An analog-codec board (ES8388)
+ * needs a different backend — I2C register init + MCLK — so building it here would drive codec
+ * pins as raw I2S. Fail loud instead of falling through onto the wrong front-end. */
+#if !defined(OMI_AUDIO_FRONTEND_DIGITAL)
+#  error "audio_i2s.c is the digital (INMP441+MAX98357A) backend; the selected board uses an analog codec front-end — implement audio_es8388.c for it."
+#endif
+
 static const char *TAG = "audio";
 
-#define I2S_BCLK   GPIO_NUM_42
-#define I2S_WS     GPIO_NUM_41
-#define I2S_DIN    GPIO_NUM_21   /* from INMP441 */
-#define I2S_DOUT   GPIO_NUM_14   /* to MAX98357A */
-#define AMP_SD     GPIO_NUM_11   /* MAX98357A SD_MODE: high = on + Left */
 #define SAMPLE_RATE 16000
 #define I2S_MAX_FRAME 480        /* up to 30 ms @ 16 kHz; sizes the 32-bit staging buffers */
 
@@ -58,8 +63,8 @@ static void audio_start(void)
         return;
     }
 
-    gpio_set_direction(AMP_SD, GPIO_MODE_OUTPUT);
-    gpio_set_level(AMP_SD, 1);  /* enable amp, select Left (matches the mic's Left slot) */
+    gpio_set_direction(OMI_PIN_AMP_SD, GPIO_MODE_OUTPUT);
+    gpio_set_level(OMI_PIN_AMP_SD, 1);  /* enable amp, select Left (matches the mic's Left slot) */
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &s_tx, &s_rx));
@@ -69,10 +74,10 @@ static void audio_start(void)
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
-            .bclk = I2S_BCLK,
-            .ws = I2S_WS,
-            .dout = I2S_DOUT,
-            .din = I2S_DIN,
+            .bclk = OMI_PIN_I2S_BCLK,
+            .ws = OMI_PIN_I2S_WS,
+            .dout = OMI_PIN_I2S_DOUT,
+            .din = OMI_PIN_I2S_DIN,
             .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
         },
     };
@@ -84,8 +89,8 @@ static void audio_start(void)
     ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
 
     s_started = true;
-    ESP_LOGI(TAG, "I2S full-duplex up at %d Hz (mic DIN=%d, amp DOUT=%d, 32-bit slot)",
-             SAMPLE_RATE, I2S_DIN, I2S_DOUT);
+    ESP_LOGI(TAG, "I2S full-duplex up at %d Hz on board %s (mic DIN=%d, amp DOUT=%d, 32-bit slot)",
+             SAMPLE_RATE, OMI_BOARD_NAME, OMI_PIN_I2S_DIN, OMI_PIN_I2S_DOUT);
 }
 
 static int capture(void *ctx, int16_t *pcm, int frame_samples)
