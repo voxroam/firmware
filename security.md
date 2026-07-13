@@ -147,7 +147,7 @@ reasonable rather than merely tolerated.
 
 **Typo recovery — exception, explicit, user-initiated.** A phrase mistyped at home derives a
 *different* group, so the node **never joins** — surfaced immediately by the join-state
-indication (Searching vs. Joined; see the status-LED states in `hardware/schematics/wiring.md`
+indication (Searching vs. Joined; see the status-LED states in `hardware/schematics/wiring-devkitc-digital.md`
 and the production audio cues noted there), never silent dead air. The
 remedy is to **re-provision on the spot** via the same portal, accepting the weaker
 public-place privacy for that one exceptional session. This is a surfaced error + deliberate
