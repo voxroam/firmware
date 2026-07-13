@@ -70,3 +70,21 @@ add_executable(mesh_sim ${CMAKE_CURRENT_SOURCE_DIR}/mesh_sim.c)
 target_link_libraries(mesh_sim PRIVATE omi_core)
 target_compile_options(mesh_sim PRIVATE -Wall -Wextra -Werror)
 add_test(NAME mesh_sim COMMAND mesh_sim)
+
+# Acoustic-echo simulator demo — adds a software echo to a recording (portable echo_sim, shared
+# with the on-device AEC test). Lets a human hear the simulated echo before a speaker exists.
+add_executable(aec_echo_demo
+    ${CMAKE_CURRENT_SOURCE_DIR}/aec_echo_demo.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/wav.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/aec/echo_sim.c
+)
+target_include_directories(aec_echo_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(aec_echo_demo PRIVATE m)
+target_compile_options(aec_echo_demo PRIVATE -Wall -Wextra -Werror)
+
+# echo_sim unit test (delay + energy sanity).
+add_executable(test_echo_sim ${TESTS_DIR}/test_echo_sim.c ${CMAKE_CURRENT_SOURCE_DIR}/../tools/aec/echo_sim.c)
+target_include_directories(test_echo_sim PRIVATE ${TESTS_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/aec)
+target_link_libraries(test_echo_sim PRIVATE m)
+target_compile_options(test_echo_sim PRIVATE -Wall -Wextra -Werror)
+add_test(NAME echo_sim COMMAND test_echo_sim)
