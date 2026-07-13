@@ -1,0 +1,5 @@
+# Managed dependencies for the ESP32-S3 platform port.
+# esp-sr provides the AFE (AEC + noise suppression + AGC) used by echo_noise_espsr.c.
+# Version left open so the component manager resolves the newest ESP-IDF-5.4-compatible build.
+dependencies:
+  espressif/esp-sr: "*"
