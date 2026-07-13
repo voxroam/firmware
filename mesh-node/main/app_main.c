@@ -84,6 +84,7 @@ static omi_clock_port      g_clock;
  * samples pulled from I2S1 — the direct "phone audio is reaching the S3" signal. */
 static uint32_t g_br_frames;
 static uint32_t g_br_samples;
+static int32_t  g_duck = DUCK_UNITY;   /* current phone duck gain (Q15), sampled by stats */
 
 static void mix_phone_bridge(int16_t *out, bool voice_present)
 {
@@ -92,6 +93,7 @@ static void mix_phone_bridge(int16_t *out, bool voice_present)
 
     if (!omi_esp32s3_bridge_active()) {
         duck = DUCK_UNITY;                          /* phone not streaming → reset, mix nothing */
+        g_duck = duck;
         return;
     }
     int have = omi_esp32s3_bridge_read(phone, OMI_FRAME_SAMPLES);   /* non-blocking, silence-padded */
@@ -101,6 +103,7 @@ static void mix_phone_bridge(int16_t *out, bool voice_present)
     int32_t target = voice_present ? DUCK_FLOOR : DUCK_UNITY;
     if (duck > target)      { duck -= DUCK_ATTACK;  if (duck < target) duck = target; }
     else if (duck < target) { duck += DUCK_RELEASE; if (duck > target) duck = target; }
+    g_duck = duck;
 
     for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
         int32_t s = (int32_t)out[i] + (((int32_t)phone[i] * duck) >> 15);
@@ -266,12 +269,12 @@ static void audio_task(void *arg)
             unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
             unsigned aec_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;
             ESP_LOGI(TAG,
-                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u | %s off=%lldus",
+                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u duck=%d%% | %s off=%lldus",
                      (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
                      aec_mean, mix_mean, (unsigned)mix_max_us,
                      omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
                      omi_esp32s3_bridge_active() ? "STREAM" : "idle",
-                     (unsigned)g_br_frames, (unsigned)g_br_samples,
+                     (unsigned)g_br_frames, (unsigned)g_br_samples, (int)(g_duck * 100 / DUCK_UNITY),
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
                      (long long)ts.offset_us);
             st_tx = st_dec = st_conceal = st_rx_ok = 0;

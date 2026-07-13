@@ -14,6 +14,9 @@ tools/inspection-log.csv
 # editor language-server cache
 .cache/
 
+# local dev secrets — the binding phrase (derives the group AES key). NEVER commit.
+.env
+
 # bench audio recordings (keep personal voice out of history) — except the fully synthetic,
 # TTS-only AEC research samples, which are safe to publish and are reproducible via regen.sh.
 *.wav
