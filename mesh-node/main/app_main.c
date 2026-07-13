@@ -261,6 +261,13 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "open-mesh-intercom mesh-node boot (ESP32-S3)");
 
+#ifdef AEC_TEST
+    /* Build with -DAEC_TEST=1: run the esp-sr AEC/ERLE bench instead of the mesh (no radio/audio,
+     * no speaker). Does not return. */
+    extern void aec_test_run(void);
+    aec_test_run();
+#endif
+
     esp_err_t nv = nvs_flash_init();
     if (nv == ESP_ERR_NVS_NO_FREE_PAGES || nv == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
