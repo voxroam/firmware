@@ -6,14 +6,14 @@
  *
  *   TX (core 1): I2S capture -> AEC(passthrough) -> Opus encode -> AES-CCM seal -> voice frame
  *                -> ESP-NOW broadcast
- *   RX (core 1): ESP-NOW receive -> frame decode -> AES-CCM open -> dedup -> jitter buffer;
- *                playout pops -> Opus decode / PLC conceal -> I2S playback
+ *   RX (core 1): ESP-NOW receive -> frame decode -> AES-CCM open -> dedup -> mixer (per-talker
+ *                jitter buffer + decoder); playout ticks the mixer -> decode/PLC + sum -> I2S
  *   Mesh (core 0): beacon broadcast (peer presence; timesync/slots/self-heal wired later)
  *
  * Open-mic (no PTT) — correct until a speaker is wired and the echo loop appears; then esp-sr
  * AEC (currently a passthrough stub) replaces the stub to keep full-duplex from howling.
- * 2-node scope: a single jitter buffer tracks the one remote originator. Multi-talker mixing
- * (per-originator buffers) comes with >2 nodes.
+ * Many-to-many: the mixer keeps one jitter buffer + one Opus decoder per remote originator
+ * (up to OMI_MIXER_MAX_TALKERS) and sums them each playout tick — the real 2-8 node path.
  */
 #include <string.h>
 
@@ -33,7 +33,7 @@
 #include "omi/opus_codec.h"
 #include "omi/voice_frame.h"
 #include "omi/dedup.h"
-#include "omi/jitter_buffer.h"
+#include "omi/mixer.h"          /* per-talker jitter buffer + decoder (wraps jitter_buffer.h) */
 #include "omi_port_esp32s3.h"
 #include "provisioning.h"
 
@@ -47,7 +47,8 @@ static const char *TAG = "mesh-node";
 #define OMI_SYNTH_STAGE_US 8000000   /* 8 s per k step */
 #endif
 #ifndef OMI_SYNTH_KMAX
-#define OMI_SYNTH_KMAX 10            /* k=1..10 then hold; channel load = kA+kB up to 20 talkers */
+#define OMI_SYNTH_KMAX 7            /* k=1..7 then hold; a receiver sees 7 talkers = 8-node mesh
+                                    * (matches OMI_MIXER_MAX_TALKERS: 1 encode + 7 decode + mix) */
 #endif
 #endif
 
@@ -82,17 +83,15 @@ static void audio_task(void *arg)
     omi_timesync_init(&ts);
 
     omi_opus_encoder *enc = omi_opus_encoder_create();
-    omi_opus_decoder *dec = omi_opus_decoder_create();
-    if (enc == NULL || dec == NULL) {
-        ESP_LOGE(TAG, "opus codec init failed");
+    omi_mixer *mixer = omi_mixer_create();   /* per-talker jitter buffer + decoder + mix */
+    if (enc == NULL || mixer == NULL) {
+        ESP_LOGE(TAG, "opus encoder / mixer init failed (out of memory?)");
         vTaskDelete(NULL);
         return;
     }
 
     omi_dedup dedup;
     omi_dedup_init(&dedup);
-    omi_jitter_buffer jb;
-    omi_jitter_init(&jb);
 
     /* Off-stack (single audio task) — leaves the 64 KB stack for Opus's deep VAR_ARRAYS. */
     static int16_t mic[OMI_FRAME_SAMPLES];
@@ -104,20 +103,17 @@ static void audio_task(void *arg)
     static uint8_t rx[256];
 
     uint32_t tx_seq = 0;
-    size_t   pushes = 0;
-    const size_t START_DEPTH = 3;   /* ~60 ms playout cushion before draining the jitter buffer */
 
     uint32_t st_tx = 0, st_dec = 0, st_conceal = 0;
     uint32_t st_rx_ok = 0;                                 /* opened+deduped frames/s (true RX-good) */
     uint32_t drops_prev = omi_esp32s3_radio_rx_drops();    /* RX-queue overflow, per-second delta */
     int64_t  st_t = esp_timer_get_time();
 
-    /* Soft-TDMA jitter measurement: inter-arrival of the peer's voice frames, timestamped at the
-     * ESP-NOW RX callback (true arrival). Nominal 20 ms; report mean + worst deviation per second. */
-    int64_t  prev_voice_us = 0;
-    uint32_t jit_n = 0;
-    uint64_t jit_sum_iat = 0;
-    int64_t  jit_maxdev = 0;
+    /* Decode+mix CPU load: time spent in omi_mixer_tick (1 encode + N decode + mix is the real
+     * per-node cost at N+1 nodes). Report mean + worst per second against the 20 ms budget. */
+    uint64_t mix_sum_us = 0;
+    uint32_t mix_ticks = 0;
+    int64_t  mix_max_us = 0;
 
     for (;;) {
         /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
@@ -193,58 +189,43 @@ static void audio_task(void *arg)
             int pl = omi_crypto_open(&g_group, rf.originator_id, rf.sequence_num,
                                      rf.payload, rf.payload_len, plain, sizeof(plain));
             if (pl >= 0 && omi_dedup_accept(&dedup, rf.originator_id, rf.sequence_num)) {
-                st_rx_ok++;   /* true RX-good rate (pre-jitter): sags below sent rate on loss */
-                if (omi_jitter_push(&jb, rf.sequence_num, plain, (uint8_t)pl)) {
-                    pushes++;
-                }
-                /* soft-TDMA jitter: inter-arrival of accepted peer frames vs 20 ms nominal */
-                if (prev_voice_us != 0) {
-                    int64_t dev = (rx_us - prev_voice_us) - 20000;
-                    if (dev < 0) dev = -dev;
-                    jit_sum_iat += (uint64_t)(rx_us - prev_voice_us);
-                    jit_n++;
-                    if (dev > jit_maxdev) jit_maxdev = dev;
-                }
-                prev_voice_us = rx_us;
+                st_rx_ok++;   /* true RX-good rate (pre-mix): sags below sent rate on loss */
+                /* Route to the originator's own jitter buffer + decoder (claims a talker slot
+                 * on first sight). Full table → dropped-and-reported inside the mixer. */
+                omi_mixer_push(mixer, rf.originator_id, rf.sequence_num, plain, (uint8_t)pl);
             }
         }
 
-        /* ---- Playout: pop -> decode / conceal -> speaker (once primed) ---- */
-        if (pushes >= START_DEPTH) {
-            uint8_t pl[OMI_VOICE_MAX_PAYLOAD];
-            uint8_t pll = 0;
-            omi_jb_status s = omi_jitter_pop(&jb, pl, &pll);
-            if (s == OMI_JB_OK) {
-                if (omi_opus_decode(dec, pl, pll, out) == OMI_FRAME_SAMPLES) {
-                    audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
-                    st_dec++;
-                }
-            } else if (s == OMI_JB_LOSS) {
-                if (omi_opus_conceal(dec, out) == OMI_FRAME_SAMPLES) {
-                    audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
-                    st_conceal++;
-                }
-            } else {
-                memset(out, 0, sizeof(out));   /* underrun → silence, keep I2S TX clocked */
-                audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
-            }
+        /* ---- Playout: mix all active talkers -> one frame -> speaker ---- */
+        {
+            unsigned dn = 0, cn = 0;
+            int64_t m0 = esp_timer_get_time();
+            omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
+            int64_t mdt = esp_timer_get_time() - m0;
+            audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
+            st_dec += dn;
+            st_conceal += cn;
+            mix_sum_us += (uint64_t)mdt;
+            mix_ticks++;
+            if (mdt > mix_max_us) mix_max_us = mdt;
         }
 
         /* ---- 1 Hz bring-up stats (lets a headless bench confirm frames flow) ---- */
         int64_t now = esp_timer_get_time();
         if (now - st_t >= 1000000) {
-            unsigned mean = jit_n ? (unsigned)(jit_sum_iat / jit_n) : 0;
             uint32_t drops_now = omi_esp32s3_radio_rx_drops();
             uint32_t drops = drops_now - drops_prev;   /* RX-queue overflow this second */
             drops_prev = drops_now;
+            unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
             ESP_LOGI(TAG,
-                     "load: txf=%u rxok=%u rxdrop=%u | voice rx=%u conceal=%u | %s off=%lldus | iat mean=%uus maxdev=%uus n=%u",
+                     "load: txf=%u rxok=%u rxdrop=%u | mix talk=%d dec=%u con=%u tick_us=%u/%u(20000) | %s off=%lldus",
                      (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
-                     (unsigned)st_dec, (unsigned)st_conceal,
+                     omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
+                     mix_mean, (unsigned)mix_max_us,
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
-                     (long long)ts.offset_us, mean, (unsigned)jit_maxdev, (unsigned)jit_n);
+                     (long long)ts.offset_us);
             st_tx = st_dec = st_conceal = st_rx_ok = 0;
-            jit_n = 0; jit_sum_iat = 0; jit_maxdev = 0;
+            mix_sum_us = 0; mix_ticks = 0; mix_max_us = 0;
             st_t = now;
         }
     }

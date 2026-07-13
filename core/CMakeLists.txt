@@ -15,6 +15,7 @@ idf_component_register(
         "src/slotmap.c"
         "src/crypto.c"
         "src/opus_codec.c"
+        "src/mixer.c"
     INCLUDE_DIRS "include"
     REQUIRES mbedtls
 )

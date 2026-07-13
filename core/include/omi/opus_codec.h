@@ -31,6 +31,10 @@ int omi_opus_encode(omi_opus_encoder *e, const int16_t *pcm, uint8_t *out, size_
 omi_opus_decoder *omi_opus_decoder_create(void);
 void omi_opus_decoder_destroy(omi_opus_decoder *d);
 
+/* Reset decoder state (Opus OPUS_RESET_STATE) — used when a mixer talker slot is reclaimed and
+ * reassigned, so the new stream does not inherit the previous talker's PLC history. */
+void omi_opus_decoder_reset(omi_opus_decoder *d);
+
 /* Decode one packet into OMI_FRAME_SAMPLES samples. Returns samples (>0), <0 on error. */
 int omi_opus_decode(omi_opus_decoder *d, const uint8_t *in, size_t len, int16_t *pcm);
 

@@ -74,6 +74,14 @@ void omi_opus_decoder_destroy(omi_opus_decoder *d)
     free(d);
 }
 
+void omi_opus_decoder_reset(omi_opus_decoder *d)
+{
+    if (d == NULL) {
+        return;
+    }
+    opus_decoder_ctl(d->dec, OPUS_RESET_STATE);
+}
+
 int omi_opus_decode(omi_opus_decoder *d, const uint8_t *in, size_t len, int16_t *pcm)
 {
     if (d == NULL || in == NULL || pcm == NULL) {

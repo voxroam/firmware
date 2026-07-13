@@ -145,6 +145,38 @@ Compounds the Part-1 finding. Part 1: slots **can't tighten timing** (stack floo
 This: slots **aren't needed to prevent channel / RX-queue collapse** either — loss stays
 ~1–2% up to ~20-talker-equivalent channel load. TDMA's justification shrinks to essentially
 nothing at this scale. The genuine scaling risks that remain are **receiver decode+mix CPU**
-(untested) and **TX throughput under relay** (~260–280 send/s ceiling) — **neither addressed
-by TDMA slots.** Recommendation stands: do not build slot-gated TX; build the multi-talker
-mixer next and measure decode CPU, ideally with 4+ boards.
+(measured next, below) and **TX throughput under relay** (~260–280 send/s ceiling) — **neither
+addressed by TDMA slots.** Recommendation stands: do not build slot-gated TX.
+
+---
+
+# Decode + mix CPU sweep (2026-07-13)
+
+The one scaling unknown the load sweep left open: can a node **decode + mix** every remote
+talker inside the 20 ms frame budget? Built the multi-talker mixer (`core/src/mixer.c`: one
+jitter buffer + one Opus decoder per originator, summed + soft-limited per playout tick,
+`OMI_MIXER_MAX_TALKERS = 8`) and wired it into `mesh-node` in place of the single
+buffer/decoder. With `-DSYNTH_LOAD=1` each board fakes `k` talkers (k ramps 1→7, the
+receiver then decodes `k` distinct streams), and the audio task times each `omi_mixer_tick`
+(1 encode + N decode + mix — the real per-node cost at N+1 nodes) against the 20 ms budget.
+
+## Result — decode+mix is not a bottleneck
+
+| talkers | tick mean | tick max | % of 20 ms |
+|--------:|----------:|---------:|-----------:|
+| 1 | 1.7 ms | 2.0 ms | 9% |
+| 2 | 2.4 ms | 3.0 ms | 12% |
+| 4 | 3.9 ms | 4.5 ms | 19% |
+| 6 | 5.4 ms | 9.8 ms | 27% |
+| **7 (8-node mesh)** | **6.3 ms** | 8.6 ms | **~31%** |
+
+Each additional talker costs ~0.75 ms (one Opus 16 kHz decode + a 320-sample add). At the full
+8-node target — a node hearing 7 others — decode+mix takes **~6.3 ms mean / ~8.6 ms worst-case,
+~31 % of the frame budget**, leaving the rest of the 20 ms on that core for the single encode
+(~1.7 ms) + capture. Mixer boots fine with 8 decoders (the 8 MB PSRAM absorbs their heap;
+internal RAM is untouched). Delivery held ~99 %, RX-queue drops ≤ 1/s across the sweep.
+
+**Conclusion: the whole 2–8 node receive path fits comfortably on one S3 core.** The last
+speaker-independent scaling question is answered — and again, not by TDMA. Everything testable
+without acoustic hardware now checks out; what remains (esp-sr AEC, and a real relay/self-heal
+topology) is genuinely gated on a speaker and on 4+ boards respectively.
