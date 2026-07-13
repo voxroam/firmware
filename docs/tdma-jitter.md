@@ -92,3 +92,59 @@ Two distinct things are gated on board count — they are not the same test:
 point where >2 simultaneous talkers exist at all — but the *TDMA-necessity* measurement needs
 **6–8 boards** (or synthetic multi-stream load on the 2 in hand) to reach the saturation
 regime where slots would earn their place.
+
+---
+
+# Synthetic multi-stream load sweep (2026-07-13)
+
+Rather than wait for 6–8 boards, each of the 2 boards fakes `k` talkers: encode the mic once,
+then seal + frame + broadcast `k` copies with distinct originator UIDs (disjoint ranges per
+board, `0x00+` master / `0x40+` slave — nonce is `originator‖seq`, so each is a valid,
+non-nonce-reusing, correctly-deduped frame). `k` ramps 1→10, one step / 8 s, in lockstep off
+the shared disciplined clock (`omi_timesync_now`), so aggregate channel load `= kA + kB` is
+well-defined. Built with `OMI_SYNTH_LOAD=1 idf.py build` (dormant otherwise — never in the
+product firmware). New metrics: `txf` (frames sent/s), `rxok` (opened+deduped/s), `rxdrop`
+(RX-queue overflow/s, counted in `radio_espnow.c`).
+
+## Result — no saturation cliff
+
+| k/board | aggregate ch. fps | delivered (rxok / other's txf) | rxdrop/s | loss |
+|--------:|------------------:|-------------------------------:|---------:|-----:|
+| 1 | 100 | 50 / 50   | 0     | 0% |
+| 4 | ~327 | 162 / 163 | 0     | <1% |
+| 5 | ~370 | 186 / 187 | ~0    | <1% |
+| 8 | ~469 | 233 / 234 | 0–2   | ~1% |
+| 10 | ~530 | 262 / 266 | 0.6–4 | ~1.5% |
+
+- **The depth-8 RX queue does not catastrophically overflow.** `rxdrop` stays ≤ ~1.5% even at
+  ~530 aggregate fps / ~266 fps into one receiver. The single-task drain keeps up.
+- **Frame delivery holds 98–99.5%** across the whole sweep. Loss rises gently and monotonically
+  with load — no cliff — and stays inside PLC/FEC tolerance for voice.
+- **At the 8-node-equivalent channel load (`k≈4–5`, ~400 fps aggregate), drops are ~0.** The
+  regime TDMA was meant to rescue does not collapse on ESP-NOW at this scale.
+
+## Caveats — what the sweep does and does not prove
+
+- **Per-stream framerate collapses under the fake load** (50 fps at k=1 → 26 fps at k=10),
+  because one audio task serially encodes/seals/sends all `k` streams. This is a **test
+  artifact** — a real node only ever sends its own 1 stream — but it exposes a real ceiling:
+  **~260–280 successful `esp_now_send`/s from the single audio task**. Irrelevant to normal
+  1-stream TX; relevant if a node ever **relays/forwards** others' frames. Because of the
+  collapse, a single receiver was driven to ~266 fps, not the full 350 fps a 7-talker node
+  would see — so the RX-queue result covers ~6 full-rate talkers, extrapolating (not measured)
+  to ~2–3% at 7.
+- **Decode + mix load is NOT tested.** The firmware still decodes one stream through a single
+  jitter buffer; the `k` synthetic streams stress the *channel* and *RX queue*, not the
+  receiver's Opus-decode/mix path. A real 8-node node does **1 encode + 7 decode + mix** per
+  20 ms — untested until per-originator multi-talker mixing exists. This is the next real
+  scaling unknown, and needs the mixer (+ ideally 4+ boards), not more synthetic load.
+
+## Bearing on TDMA
+
+Compounds the Part-1 finding. Part 1: slots **can't tighten timing** (stack floor ~10 ms).
+This: slots **aren't needed to prevent channel / RX-queue collapse** either — loss stays
+~1–2% up to ~20-talker-equivalent channel load. TDMA's justification shrinks to essentially
+nothing at this scale. The genuine scaling risks that remain are **receiver decode+mix CPU**
+(untested) and **TX throughput under relay** (~260–280 send/s ceiling) — **neither addressed
+by TDMA slots.** Recommendation stands: do not build slot-gated TX; build the multi-talker
+mixer next and measure decode CPU, ideally with 4+ boards.

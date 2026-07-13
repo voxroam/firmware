@@ -39,6 +39,18 @@
 
 static const char *TAG = "mesh-node";
 
+#ifdef OMI_SYNTH_LOAD
+/* Synthetic multi-stream load sweep (build with -DOMI_SYNTH_LOAD): each board emits k faked
+ * talkers, k ramping one step per stage off the shared disciplined clock, held at KMAX. Test
+ * harness only — never compiled into the product build. */
+#ifndef OMI_SYNTH_STAGE_US
+#define OMI_SYNTH_STAGE_US 8000000   /* 8 s per k step */
+#endif
+#ifndef OMI_SYNTH_KMAX
+#define OMI_SYNTH_KMAX 10            /* k=1..10 then hold; channel load = kA+kB up to 20 talkers */
+#endif
+#endif
+
 /* Set once in app_main before the tasks start; read-only thereafter. */
 static omi_group g_group;
 static bool      g_group_ok;
@@ -96,6 +108,8 @@ static void audio_task(void *arg)
     const size_t START_DEPTH = 3;   /* ~60 ms playout cushion before draining the jitter buffer */
 
     uint32_t st_tx = 0, st_dec = 0, st_conceal = 0;
+    uint32_t st_rx_ok = 0;                                 /* opened+deduped frames/s (true RX-good) */
+    uint32_t drops_prev = omi_esp32s3_radio_rx_drops();    /* RX-queue overflow, per-second delta */
     int64_t  st_t = esp_timer_get_time();
 
     /* Soft-TDMA jitter measurement: inter-arrival of the peer's voice frames, timestamped at the
@@ -111,13 +125,35 @@ static void audio_task(void *arg)
         if (n == OMI_FRAME_SAMPLES && g_group_ok) {
             aec.process(aec.ctx, mic, ref, n);   /* passthrough until esp-sr AEC lands */
             int ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES);
+
+            /* Number of synthetic voice streams this board emits this frame, and the base
+             * originator UID they occupy. Normal build: 1 stream, this node's own UID. */
+            int     nstreams = 1;
+            uint8_t base_uid = g_self_uid;
+#ifdef OMI_SYNTH_LOAD
+            /* Multi-stream load sweep (no extra boards): each board fakes `nstreams` distinct
+             * talkers to drive channel airtime + RX-queue depth toward the 6-8 node regime.
+             * k ramps in lockstep off the shared disciplined clock (both boards agree on the
+             * stage), so aggregate channel load = kA + kB is well-defined. Master and slave
+             * take non-overlapping UID ranges to avoid dedup collisions. */
+            bool clock_ok = g_is_master || omi_timesync_is_synced(&ts);
+            if (clock_ok) {
+                uint64_t disc = omi_timesync_now(&ts, (uint64_t)g_clock.now_us(g_clock.ctx));
+                int stage = (int)(disc / (uint64_t)OMI_SYNTH_STAGE_US);
+                nstreams = stage + 1;
+                if (nstreams > OMI_SYNTH_KMAX) nstreams = OMI_SYNTH_KMAX;
+            }
+            base_uid = g_is_master ? 0x00 : 0x40;   /* disjoint synthetic ranges per board */
+#endif
             if (ob > 0) {
-                int sl = omi_crypto_seal(&g_group, g_self_uid, tx_seq, opus, (size_t)ob,
-                                         sealed, sizeof(sealed));
-                if (sl > 0) {
+                for (int i = 0; i < nstreams; i++) {
+                    uint8_t uid = (uint8_t)(base_uid + i);   /* normal build: i=0 -> g_self_uid */
+                    int sl = omi_crypto_seal(&g_group, uid, tx_seq, opus, (size_t)ob,
+                                             sealed, sizeof(sealed));
+                    if (sl <= 0) continue;
                     omi_voice_frame vf;
                     memset(&vf, 0, sizeof(vf));
-                    vf.originator_id = g_self_uid;
+                    vf.originator_id = uid;
                     vf.sequence_num  = tx_seq;
                     vf.ttl           = 1;
                     vf.payload_len   = (uint8_t)sl;
@@ -157,6 +193,7 @@ static void audio_task(void *arg)
             int pl = omi_crypto_open(&g_group, rf.originator_id, rf.sequence_num,
                                      rf.payload, rf.payload_len, plain, sizeof(plain));
             if (pl >= 0 && omi_dedup_accept(&dedup, rf.originator_id, rf.sequence_num)) {
+                st_rx_ok++;   /* true RX-good rate (pre-jitter): sags below sent rate on loss */
                 if (omi_jitter_push(&jb, rf.sequence_num, plain, (uint8_t)pl)) {
                     pushes++;
                 }
@@ -197,12 +234,16 @@ static void audio_task(void *arg)
         int64_t now = esp_timer_get_time();
         if (now - st_t >= 1000000) {
             unsigned mean = jit_n ? (unsigned)(jit_sum_iat / jit_n) : 0;
+            uint32_t drops_now = omi_esp32s3_radio_rx_drops();
+            uint32_t drops = drops_now - drops_prev;   /* RX-queue overflow this second */
+            drops_prev = drops_now;
             ESP_LOGI(TAG,
-                     "voice: tx=%u rx=%u conceal=%u | %s off=%lldus | iat mean=%uus maxdev=%uus n=%u",
-                     (unsigned)st_tx, (unsigned)st_dec, (unsigned)st_conceal,
+                     "load: txf=%u rxok=%u rxdrop=%u | voice rx=%u conceal=%u | %s off=%lldus | iat mean=%uus maxdev=%uus n=%u",
+                     (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
+                     (unsigned)st_dec, (unsigned)st_conceal,
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
                      (long long)ts.offset_us, mean, (unsigned)jit_maxdev, (unsigned)jit_n);
-            st_tx = st_dec = st_conceal = 0;
+            st_tx = st_dec = st_conceal = st_rx_ok = 0;
             jit_n = 0; jit_sum_iat = 0; jit_maxdev = 0;
             st_t = now;
         }

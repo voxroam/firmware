@@ -20,4 +20,8 @@ omi_echo_noise_port omi_esp32s3_echo_noise(void);  /* stub: esp-sr AFE */
 #include <stdint.h>
 int64_t omi_esp32s3_radio_last_rx_us(void);
 
+/* Cumulative count of frames dropped at the RX queue (full → overflow) — the direct
+ * saturation signal for the synthetic multi-stream load sweep. */
+uint32_t omi_esp32s3_radio_rx_drops(void);
+
 #endif /* OMI_PORT_ESP32S3_H */

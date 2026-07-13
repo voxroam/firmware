@@ -36,7 +36,8 @@ typedef struct {
 
 static QueueHandle_t s_rx_queue;
 static bool s_started;
-static int64_t s_last_rx_us;   /* arrival time of the most recently receive()'d datagram */
+static int64_t s_last_rx_us;         /* arrival time of the most recently receive()'d datagram */
+static volatile uint32_t s_rx_drops; /* frames dropped because the RX queue was full (overflow) */
 
 static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
@@ -48,8 +49,18 @@ static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int le
     memcpy(item.data, data, (size_t)len);
     item.len = (uint8_t)len;
     item.rx_us = esp_timer_get_time();   /* stamp at actual arrival, before queueing */
-    /* Drop if full — unacked broadcast has no backpressure. */
-    (void)xQueueSend(s_rx_queue, &item, 0);
+    /* Drop if full — unacked broadcast has no backpressure. Count the drop: RX-queue overflow
+     * is the direct saturation signal the synthetic-load sweep measures. */
+    if (xQueueSend(s_rx_queue, &item, 0) != pdTRUE) {
+        s_rx_drops++;
+    }
+}
+
+/* Count of frames dropped at the RX queue because it was full (overflow). Device-specific
+ * measurement hook (not part of the portable omi_radio_port) for the load sweep. */
+uint32_t omi_esp32s3_radio_rx_drops(void)
+{
+    return s_rx_drops;
 }
 
 /* Arrival timestamp (esp_timer µs) of the datagram returned by the last receive() call.
