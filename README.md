@@ -498,3 +498,11 @@ tools/
   BRINGUP-CHECKLIST.md  # per-board procedure: inspect -> smoke test -> ready for firmware
 docs/
 ```
+
+## License
+
+- **Firmware** (all code): **GPL-3.0-only** — see [`LICENSE`](LICENSE). The `arduino-audio-tools`
+  dependency is GPL-3.0-only, which pins the firmware to GPLv3; every other reuse candidate
+  composes with it (atomic14 & PCMFlow722 MIT, libopus BSD, codec2 LGPL-2.1).
+- **Documentation** (`docs/`, `*.md`): **CC-BY-SA-4.0** — see [`LICENSE-docs.txt`](LICENSE-docs.txt).
+- The project **name is trademarked** — a quality signal, not a restriction on the code.

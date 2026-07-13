@@ -76,7 +76,7 @@ If your classic dev board is not 4 MB flash, edit `CONFIG_ESPTOOLPY_FLASHSIZE_*`
 
 ### Known issue (deferred) — SBC decode crash on audio start
 
-Verified 2026-07-12 on ESP32 rev v1.0 (BT MAC 30:ae:a4:df:20:9e): pairing, A2DP connect,
+Verified 2026-07-12 on ESP32 rev v1.0 (BT MAC XX:XX:XX:XX:XX:XX): pairing, A2DP connect,
 AVRCP connect, codec (SBC) negotiation, and `A2DP audio state=STARTED` all succeed — so the
 **BT-Classic radio + A2DP link are hardware-verified**. But the moment PCM should flow, the
 BT stack panics inside its own SBC decoder:
