@@ -9,7 +9,7 @@
 static void test_delay(void)
 {
     omi_echo_sim s;
-    omi_echo_sim_init(&s, 64, 128, 0.0 /* 0 dB */, 0.0 /* linear */);
+    omi_echo_sim_init(&s, 64, 128, 0.0 /* 0 dB */, 0.0 /* linear */, 0 /* no color */);
 
     int16_t ref[512], echo[512];
     memset(ref, 0, sizeof(ref));
@@ -31,7 +31,7 @@ static void test_delay(void)
 static void test_coupling(void)
 {
     omi_echo_sim s;
-    omi_echo_sim_init(&s, 32, 256, -6.0, 0.0 /* linear */);
+    omi_echo_sim_init(&s, 32, 256, -6.0, 0.0 /* linear */, 0 /* no color */);
 
     uint32_t seed = 12345;
     int16_t ref[8000], echo[8000];
@@ -54,7 +54,7 @@ static void test_coupling(void)
 static void test_nonlinearity(void)
 {
     omi_echo_sim s;
-    omi_echo_sim_init(&s, 0, 64, 12.0 /* +12 dB, drives it hard */, 8000.0 /* clip */);
+    omi_echo_sim_init(&s, 0, 64, 12.0 /* +12 dB, drives it hard */, 8000.0 /* clip */, 0 /* no color */);
 
     int16_t ref[2000], echo[2000];
     for (int i = 0; i < 2000; i++) ref[i] = (int16_t)((i % 40 < 20) ? 30000 : -30000);

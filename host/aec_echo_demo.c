@@ -38,13 +38,50 @@ static double rms(const int16_t *x, long n)
     return sqrt(s / (double)n);
 }
 
+/* Synthesized motorcycle-at-speed noise bed: wind (gusting low-passed brown noise) + engine
+ * (low harmonic rumble). Scaled to target_rms. Deterministic. This is a *plausible* bed, not a
+ * measured one — a real helmet-at-speed recording is strictly better (see the demo notes). */
+static void make_noise(int16_t *out, long n, double target_rms, uint32_t seed)
+{
+    const double PI = 3.14159265358979;
+    double brown = 0, lp = 0, gust = 0.7;
+    double ph1 = 0, ph2 = 0, ph3 = 0;
+    double f0 = 2 * PI * 115.0 / 16000.0;   /* engine fundamental ~115 Hz */
+    double *tmp = malloc((size_t)n * sizeof(double));
+    for (long i = 0; i < n; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        double w = ((double)((seed >> 9) & 0xFFFF) - 32768.0) / 32768.0;
+        brown = 0.98 * brown + 0.05 * w;                 /* leaky-integrated white -> brown */
+        lp += 0.06 * (brown - lp);                        /* low-pass -> wind rumble */
+        if ((i % 1600) == 0) {                            /* slow gust update ~10 Hz */
+            seed = seed * 1664525u + 1013904223u;
+            gust = 0.5 + 0.5 * (double)((seed >> 16) & 0xFF) / 255.0;
+        }
+        double wind = lp * gust;
+        double eng = 0.6 * sin(ph1) + 0.3 * sin(ph2) + 0.15 * sin(ph3);
+        ph1 += f0; ph2 += 2 * f0; ph3 += 3 * f0;
+        tmp[i] = 0.8 * wind + 0.12 * eng;
+    }
+    double r = 0; for (long i = 0; i < n; i++) r += tmp[i] * tmp[i];
+    r = sqrt(r / (double)n);
+    double scale = (r > 0) ? target_rms / r : 0;
+    for (long i = 0; i < n; i++) {
+        double v = tmp[i] * scale;
+        out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+    free(tmp);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <near.wav> <far.wav> <out_mic.wav> [coupling_dB]\n", argv[0]);
+        fprintf(stderr, "usage: %s <near.wav> <far.wav> <out_mic.wav> [coupling_dB] "
+                        "[noise_SNR_dB] [noise_out.wav]\n", argv[0]);
         return 2;
     }
     double coupling_db = (argc > 4) ? atof(argv[4]) : -3.0;
+    int    add_noise   = (argc > 5);
+    double snr_db      = add_noise ? atof(argv[5]) : 0.0;
 
     int16_t *near8 = NULL, *far8 = NULL;
     uint32_t r1 = 0, r2 = 0;
@@ -61,7 +98,7 @@ int main(int argc, char **argv)
      * requested coupling (a passive echo path attenuates → coupling_dB must be <= 0). The
      * soft-clip nonlinearity is exercised in the ON-DEVICE ERLE test, not this listen-demo. */
     omi_echo_sim sim;
-    omi_echo_sim_init(&sim, 128, 256, 0.0f /* unit gain */, 0.0f /* linear */);
+    omi_echo_sim_init(&sim, 128, 256, 0.0f /* unit gain */, 0.0f /* linear */, 1 /* color */);
 
     int16_t *echo = malloc((size_t)n * sizeof(int16_t));
     int16_t *mic  = malloc((size_t)n * sizeof(int16_t));
@@ -80,6 +117,23 @@ int main(int argc, char **argv)
         mic[i] = (int16_t)v;
     }
 
+    /* Optional motorcycle noise bed added to the mic (local environment; NOT in the reference,
+     * so AEC cannot cancel it — only the noise-suppression stage can attenuate it). */
+    int16_t *noise = NULL;
+    if (add_noise) {
+        double r_near0 = rms(near, n);
+        double noise_rms = r_near0 / pow(10.0, snr_db / 20.0);
+        noise = malloc((size_t)n * sizeof(int16_t));
+        make_noise(noise, n, noise_rms, 0xC0FFEEu);
+        for (long i = 0; i < n; i++) {
+            int v = (int)mic[i] + (int)noise[i];
+            if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+            mic[i] = (int16_t)v;
+        }
+        if (argc > 6 && omi_wav_write(argv[6], noise, (size_t)n, 16000) != 0)
+            fprintf(stderr, "noise write failed\n");
+    }
+
     if (omi_wav_write(argv[3], mic, (size_t)n, 16000) != 0) {
         fprintf(stderr, "write failed\n"); return 1;
     }
@@ -91,8 +145,11 @@ int main(int argc, char **argv)
            20.0 * log10(r_echo / r_far), coupling_db);
     printf("echo-vs-near (mic SER)     = %.1f dB  <- lower = harder for the AEC\n",
            20.0 * log10(r_near / r_echo));
-    printf("wrote %s (near + echo) — listen to confirm the echo is plausible\n", argv[3]);
+    if (add_noise) {
+        printf("noise bed: SNR(voice-over-noise) = %.1f dB (added to mic, not the reference)\n", snr_db);
+    }
+    printf("wrote %s (near + echo%s)\n", argv[3], add_noise ? " + noise" : "");
 
-    free(near8); free(far8); free(near); free(far); free(echo); free(mic);
+    free(near8); free(far8); free(near); free(far); free(echo); free(mic); free(noise);
     return 0;
 }

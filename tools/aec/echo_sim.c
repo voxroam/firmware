@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#define OMI_ECHO_SIM_FS 16000.0f     /* the AEC path runs at 16 kHz */
+
 /* Deterministic LCG — a repeatable "random" dense tail without Math.random. */
 static uint32_t lcg(uint32_t *st)
 {
@@ -10,8 +12,43 @@ static uint32_t lcg(uint32_t *st)
     return *st;
 }
 
+/* --- Transducer coloring: RBJ biquads normalized to a0, Direct Form I. --- */
+static float biquad_run(omi_biquad *f, float x)
+{
+    float y = f->b0 * x + f->b1 * f->x1 + f->b2 * f->x2 - f->a1 * f->y1 - f->a2 * f->y2;
+    f->x2 = f->x1; f->x1 = x;
+    f->y2 = f->y1; f->y1 = y;
+    return y;
+}
+
+static void bq_set(omi_biquad *f, double b0, double b1, double b2, double a0, double a1, double a2)
+{
+    f->b0 = (float)(b0 / a0); f->b1 = (float)(b1 / a0); f->b2 = (float)(b2 / a0);
+    f->a1 = (float)(a1 / a0); f->a2 = (float)(a2 / a0);
+    f->x1 = f->x2 = f->y1 = f->y2 = 0.0f;
+}
+
+static void bq_hpf(omi_biquad *f, double f0, double q)
+{
+    double w = 2.0 * M_PI * f0 / OMI_ECHO_SIM_FS, c = cos(w), a = sin(w) / (2.0 * q);
+    bq_set(f, (1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a);
+}
+
+static void bq_lpf(omi_biquad *f, double f0, double q)
+{
+    double w = 2.0 * M_PI * f0 / OMI_ECHO_SIM_FS, c = cos(w), a = sin(w) / (2.0 * q);
+    bq_set(f, (1 - c) / 2, 1 - c, (1 - c) / 2, 1 + a, -2 * c, 1 - a);
+}
+
+static void bq_peak(omi_biquad *f, double f0, double q, double db)
+{
+    double A = pow(10.0, db / 40.0);
+    double w = 2.0 * M_PI * f0 / OMI_ECHO_SIM_FS, c = cos(w), a = sin(w) / (2.0 * q);
+    bq_set(f, 1 + a * A, -2 * c, 1 - a * A, 1 + a / A, -2 * c, 1 - a / A);
+}
+
 void omi_echo_sim_init(omi_echo_sim *s, int delay_samples, int rir_len_samples,
-                       float coupling_db, float nl_ceiling)
+                       float coupling_db, float nl_ceiling, int color)
 {
     memset(s, 0, sizeof(*s));
     if (rir_len_samples > OMI_ECHO_SIM_MAX_RIR) rir_len_samples = OMI_ECHO_SIM_MAX_RIR;
@@ -21,6 +58,13 @@ void omi_echo_sim_init(omi_echo_sim *s, int delay_samples, int rir_len_samples,
     s->delay = delay_samples;
     s->rir_len = rir_len_samples;
     s->nl_ceiling = nl_ceiling;
+    s->color = color;
+
+    /* Small cheap speaker + mic in a shell: no bass, no crisp highs, a resonant midrange honk.
+     * HPF ~450 Hz -> +6 dB peak ~2 kHz -> LPF ~3.6 kHz. Turns hi-fi echo into "through a tin". */
+    bq_hpf(&s->bq[0], 450.0, 0.7);
+    bq_peak(&s->bq[1], 2000.0, 1.6, 6.0);
+    bq_lpf(&s->bq[2], 3600.0, 0.7);
 
     /* Dense, exponentially decaying tail with a strong direct tap: models close speaker->mic
      * coupling in a small hard cavity. Deterministic pseudo-random signs give a reverb-like
@@ -62,6 +106,15 @@ void omi_echo_sim_process(omi_echo_sim *s, const int16_t *ref, int16_t *echo, in
             acc += s->rir[k] * s->hist[idx];
         }
         acc *= s->gain;
+
+        /* transducer band-shaping (cheap speaker/mic): the dominant reason a real echo sounds
+         * degraded rather than hi-fi. Linear, so AEC still cancels it — but it lengthens the
+         * effective echo response and makes the sim audibly realistic. */
+        if (s->color) {
+            acc = biquad_run(&s->bq[0], acc);
+            acc = biquad_run(&s->bq[1], acc);
+            acc = biquad_run(&s->bq[2], acc);
+        }
 
         /* memoryless soft saturation (speaker/amp distortion) — the nonlinear part linear AEC
          * cannot remove, so the test exercises esp-sr's residual-echo suppression, not just the

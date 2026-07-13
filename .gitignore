@@ -14,5 +14,7 @@ tools/inspection-log.csv
 # editor language-server cache
 .cache/
 
-# bench audio recordings
+# bench audio recordings (keep personal voice out of history) — except the fully synthetic,
+# TTS-only AEC research samples, which are safe to publish and are reproducible via regen.sh.
 *.wav
+!tools/aec/samples/*.wav
