@@ -102,10 +102,29 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *p)
     }
 }
 
-/* AVRCP must be initialized even though unused — phones open an AVRCP channel and Bluedroid
- * dereferences the handlers (NULL-deref panic otherwise). Learned in the classic-consumer test. */
+/* AVRCP absolute volume: the phone's volume slider sends SET_ABSOLUTE_VOLUME over AVRCP-TG and
+ * expects THIS sink to apply it (no pre-scaling of the audio). 0..127 -> linear gain on the output. */
+static volatile int s_volume = 96;   /* ~75% default until the phone sets it */
+
 static void avrc_ct_cb(esp_avrc_ct_cb_event_t e, esp_avrc_ct_cb_param_t *p) { (void)e; (void)p; }
-static void avrc_tg_cb(esp_avrc_tg_cb_event_t e, esp_avrc_tg_cb_param_t *p) { (void)e; (void)p; }
+
+static void avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *p)
+{
+    switch (event) {
+    case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT:
+        s_volume = p->set_abs_vol.volume & 0x7f;
+        printf("[INFO] phone volume -> %d/127\n", s_volume);
+        break;
+    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
+        if (p->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            esp_avrc_rn_param_t rn = { .volume = (uint8_t)s_volume };
+            esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
+        }
+        break;
+    default:
+        break;
+    }
+}
 
 /* --- Anti-aliasing low-pass (4th-order Butterworth = 2 biquads) applied to the mono stream at the
  * INPUT rate before decimation to 16 kHz. Without it, the ~2.76:1 downsample (44.1->16 kHz) folds
@@ -206,6 +225,7 @@ static void audio_task(void *arg)
             int16_t s0 = (i < 0) ? prev : m[i];
             int16_t s1 = m[i + 1];
             int16_t osamp = (int16_t)(s0 + (s1 - s0) * frac);
+            osamp = (int16_t)(((int32_t)osamp * s_volume) / 127);   /* AVRCP phone volume (0..127) */
 #ifdef CLASSIC_TAP
             if (tap_tog ^= 1) {                      /* every 2nd sample: 16 kHz -> 8 kHz */
                 tapbuf[tap_i++] = classic_ulaw(osamp);
@@ -312,6 +332,10 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_avrc_ct_register_callback(avrc_ct_cb));
     ESP_ERROR_CHECK(esp_avrc_tg_init());
     ESP_ERROR_CHECK(esp_avrc_tg_register_callback(avrc_tg_cb));
+    /* Advertise VOLUME_CHANGE so the phone routes its volume slider here as absolute volume. */
+    esp_avrc_rn_evt_cap_mask_t vol_cap = {0};
+    esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &vol_cap, ESP_AVRC_RN_VOLUME_CHANGE);
+    ESP_ERROR_CHECK(esp_avrc_tg_set_rn_evt_cap(&vol_cap));
 
     ESP_ERROR_CHECK(esp_a2d_register_callback(a2d_cb));
     ESP_ERROR_CHECK(esp_a2d_sink_register_data_callback(a2d_data_cb));
