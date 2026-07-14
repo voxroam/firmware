@@ -19,7 +19,7 @@ a rider on one brand can talk to a rider on another is the day those walled gard
 mattering.
 
 That reframes every design choice: the licenses are **copyleft** so improvements stay open and
-no one can re-close it; the name is **trademarked** to protect a quality signal, not a market;
+no one can re-close it; the name is held as the project's **mark** to protect a quality signal, not a market;
 the numbers are kept **honest** because the job is to inform riders, not sell them; and the
 whole thing optimizes for **adoptability** — easy to build, flash, and interoperate — because
 the more people who ship it, the bigger the win.
@@ -506,8 +506,12 @@ quality if software AEC on the main SoC proves insufficient.
 - **Firmware:** GPLv3
 - **Hardware** (schematics, PCB, board definitions): CERN-OHL-S
 - **Docs, STL enclosures:** CC-BY-SA
-- **Project name/brand:** trademark held by the project entity (the ExpressLRS model:
-  code is open, the official mark is controlled to keep "official" builds identifiable).
+- **Project name/brand:** "Voxroam" is the project's mark, **unregistered — no trademark
+  application has been filed** (a knock-out search found no conflicting VOXROAM mark, but the
+  VOX- field is crowded and formal clearance in the comms/electronics classes has not been
+  done). The intent is the ExpressLRS model — code is open, the official mark is controlled so
+  "official" builds stay identifiable — but that is an intent, not a registration, and this line
+  will say so until one exists.
 
 **Regulatory reality — read before distributing hardware.** A 2.4 GHz transmitter you
 build for yourself is one thing; hardware or assembled units you *distribute* fall under
@@ -565,4 +569,5 @@ docs/
   dependency's consequence** — no GPL-licensed dependency is linked. Rationale and the full
   resolved dependency set: [Prior art & reuse](#prior-art--reuse) → Licensing note.
 - **Documentation** (`docs/`, `*.md`): **CC-BY-SA-4.0** — see [`LICENSE-docs.txt`](LICENSE-docs.txt).
-- The project **name is trademarked** — a quality signal, not a restriction on the code.
+- The project **name is the project's mark — unregistered**, no application filed. A quality
+  signal, not a restriction on the code. See Licensing & regulatory above.
