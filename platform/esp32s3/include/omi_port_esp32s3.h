@@ -32,6 +32,8 @@ uint32_t omi_esp32s3_radio_rx_drops(void);
 void omi_esp32s3_bridge_start(void);                 /* init I2S1 slave RX + PRIO_IN GPIO (once) */
 bool omi_esp32s3_bridge_active(void);                /* PRIO asserted → phone audio is streaming */
 int  omi_esp32s3_bridge_read(int16_t *dst, int n);   /* non-blocking frame read; silence-pads underrun */
+int  omi_esp32s3_bridge_read_block(int16_t *dst, int n); /* BLOCKING read (bench capture): paces at the master's rate */
+int  omi_esp32s3_bridge_read_raw(int16_t *dst, int n);   /* BLOCKING raw read: BOTH I2S slots interleaved (diagnostic) */
 
 /* Selected board target name (OMI_BOARD_NAME), for the boot banner / board identification. */
 const char *omi_esp32s3_board_name(void);

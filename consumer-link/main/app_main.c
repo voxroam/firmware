@@ -28,6 +28,8 @@
 #include "esp_avrc_api.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
 
 #define DEV_NAME     "voxroam"
 #define OUT_RATE     16000
@@ -105,9 +107,53 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *p)
 static void avrc_ct_cb(esp_avrc_ct_cb_event_t e, esp_avrc_ct_cb_param_t *p) { (void)e; (void)p; }
 static void avrc_tg_cb(esp_avrc_tg_cb_event_t e, esp_avrc_tg_cb_param_t *p) { (void)e; (void)p; }
 
-/* --- Audio: dequeue PCM -> mono -> linear-resample to 16 kHz -> I2S out --- */
-static inline int16_t mono(const int16_t *s, int i) { return (int16_t)(((int)s[2*i] + s[2*i+1]) >> 1); }
+/* --- Anti-aliasing low-pass (4th-order Butterworth = 2 biquads) applied to the mono stream at the
+ * INPUT rate before decimation to 16 kHz. Without it, the ~2.76:1 downsample (44.1->16 kHz) folds
+ * everything above 8 kHz — sibilants especially — back into the band as hiss. Cutoff ~7 kHz, just
+ * under the 16 kHz output's 8 kHz Nyquist. Direct-form-II transposed, float (ESP32 has an FPU). */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+typedef struct { float b0, b1, b2, a1, a2, z1, z2; } biquad_t;
 
+static inline float bq_step(biquad_t *f, float x)
+{
+    float y = f->b0 * x + f->z1;
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+static void bq_design_lp(biquad_t *f, float fc, float fs, float q)
+{
+    float w0 = 2.0f * (float)M_PI * fc / fs;
+    float c = cosf(w0), s = sinf(w0), alpha = s / (2.0f * q);
+    float a0 = 1.0f + alpha;
+    f->b0 = (1.0f - c) * 0.5f / a0;
+    f->b1 = (1.0f - c) / a0;
+    f->b2 = f->b0;
+    f->a1 = (-2.0f * c) / a0;
+    f->a2 = (1.0f - alpha) / a0;
+    /* state (z1,z2) preserved across redesigns so the stream stays continuous */
+}
+
+#ifdef CLASSIC_TAP
+/* G.711 µ-law (matches tools/record-wav.py) — used only for the diagnostic UART tap. */
+static uint8_t classic_ulaw(int16_t pcm)
+{
+    const int BIAS = 0x84, CLIP = 32635;
+    int sign = (pcm >> 8) & 0x80;
+    if (sign) pcm = -pcm;
+    if (pcm > CLIP) pcm = CLIP;
+    pcm += BIAS;
+    int e = 7;
+    for (int mask = 0x4000; (pcm & mask) == 0 && e > 0; e--, mask >>= 1) { }
+    int mant = (pcm >> (e + 3)) & 0x0F;
+    return (uint8_t)~(sign | (e << 4) | mant);
+}
+#endif
+
+/* --- Audio: dequeue PCM -> mono -> anti-alias LP -> linear-resample to 16 kHz -> I2S out --- */
 static void audio_task(void *arg)
 {
     (void)arg;
@@ -116,6 +162,20 @@ static void audio_task(void *arg)
     int16_t obuf[512];
     int     oi = 0;
     size_t  written;
+#ifdef CLASSIC_TAP
+    /* Stream the resampled 16 kHz output as 8 kHz µ-law (every 2nd sample) over the console UART —
+     * exactly what this chip produces, before the I2S bridge. record-wav.py captures it. */
+    printf("OMIVOICE-ULAW-8000\n");
+    fflush(stdout);
+    uart_vfs_dev_port_set_tx_line_endings(UART_NUM_0, ESP_LINE_ENDINGS_LF);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    static uint8_t tapbuf[256];
+    int tap_i = 0, tap_tog = 0;
+#endif
+
+    static int16_t m[4096];               /* filtered mono chunk (<= 16 KB ringbuf / 4 B per frame) */
+    static biquad_t lpa = {0}, lpb = {0};  /* 4th-order Butterworth: Q = 0.5412, 1.3066 */
+    int designed_rate = 0;
 
     for (;;) {
         size_t n = 0;
@@ -123,21 +183,43 @@ static void audio_task(void *arg)
         if (pcm == NULL) continue;
         int frames = (int)(n / 4);                 /* 16-bit stereo = 4 bytes/frame */
         if (frames < 1) { vRingbufferReturnItem(s_rb, pcm); continue; }
+        if (frames > 4096) frames = 4096;          /* ringbuf is 16 KB → never exceeds, guard anyway */
+
+        if (s_in_rate != designed_rate) {           /* (re)design when the SBC rate changes */
+            float fc = 7000.0f;
+            bq_design_lp(&lpa, fc, (float)s_in_rate, 0.54120f);
+            bq_design_lp(&lpb, fc, (float)s_in_rate, 1.30656f);
+            designed_rate = s_in_rate;
+        }
+        /* downmix to mono and low-pass, once per input sample, in order (filter needs continuity) */
+        for (int i = 0; i < frames; i++) {
+            float x = 0.5f * (float)((int)pcm[2 * i] + pcm[2 * i + 1]);
+            x = bq_step(&lpb, bq_step(&lpa, x));
+            int v = (int)lrintf(x);
+            m[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
 
         double step = (double)s_in_rate / OUT_RATE;
-        while (t < (double)(frames - 1)) {          /* stop before needing mono(frames) */
+        while (t < (double)(frames - 1)) {          /* stop before needing m[frames] */
             int i = (int)floor(t);
             double frac = t - i;
-            int16_t s0 = (i < 0) ? prev : mono(pcm, i);
-            int16_t s1 = mono(pcm, i + 1);
-            obuf[oi++] = (int16_t)(s0 + (s1 - s0) * frac);
-            if (oi == 512) {
+            int16_t s0 = (i < 0) ? prev : m[i];
+            int16_t s1 = m[i + 1];
+            int16_t osamp = (int16_t)(s0 + (s1 - s0) * frac);
+#ifdef CLASSIC_TAP
+            if (tap_tog ^= 1) {                      /* every 2nd sample: 16 kHz -> 8 kHz */
+                tapbuf[tap_i++] = classic_ulaw(osamp);
+                if (tap_i == 256) { fwrite(tapbuf, 1, 256, stdout); tap_i = 0; }
+            }
+#endif
+            obuf[oi++] = osamp; obuf[oi++] = osamp;   /* duplicate into L+R so the S3 gets it on either slot */
+            if (oi == 512) {                          /* 256 stereo frames */
                 i2s_channel_write(s_tx, obuf, sizeof(obuf), &written, portMAX_DELAY);
-                s_out_samples += 512; oi = 0;
+                s_out_samples += 256; oi = 0;
             }
             t += step;
         }
-        prev = mono(pcm, frames - 1);
+        prev = m[frames - 1];
         t   -= frames;
         vRingbufferReturnItem(s_rb, pcm);
     }
@@ -149,10 +231,11 @@ static void i2s_out_init(void)
     ESP_ERROR_CHECK(i2s_new_channel(&cc, &s_tx, NULL));
     i2s_std_config_t sc = {
         .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(OUT_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = { .mclk = I2S_GPIO_UNUSED, .bclk = BRIDGE_BCLK, .ws = BRIDGE_WS,
                       .dout = BRIDGE_DOUT, .din = I2S_GPIO_UNUSED, .invert_flags = {0} },
     };
+    sc.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_16BIT;   /* explicit: match the S3 slave exactly */
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_tx, &sc));
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
 }
@@ -191,6 +274,23 @@ void app_main(void)
                CONFIG_IDF_TARGET);
         return;
     }
+
+#ifdef CLASSIC_TESTGEN
+    /* Build with -DCLASSIC_TESTGEN=1: emit a known 16-bit ramp (0,1,2,3,…) over the I2S bridge with
+     * NO Bluetooth, so the S3 side can be captured and the exact framing transform (byte order,
+     * slot doubling, bit shift) read straight off the counter. Does not return. */
+    i2s_out_init();
+    printf("[TESTGEN] 16-bit ramp over I2S bridge at %d Hz, no BT\n", OUT_RATE);
+    {
+        int16_t tb[512];        /* 256 stereo frames: counter duplicated into L+R */
+        uint16_t c = 0;
+        size_t wr;
+        for (;;) {
+            for (int i = 0; i < 256; i++) { int16_t v = (int16_t)(c++); tb[2 * i] = v; tb[2 * i + 1] = v; }
+            i2s_channel_write(s_tx, tb, sizeof(tb), &wr, portMAX_DELAY);
+        }
+    }
+#endif
 
     gpio_config_t io = { .pin_bit_mask = 1ULL << PRIO_OUT, .mode = GPIO_MODE_OUTPUT };
     ESP_ERROR_CHECK(gpio_config(&io));

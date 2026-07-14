@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "app_main.c" "provisioning.c"
     INCLUDE_DIRS "."
-    REQUIRES core esp32s3 esp_wifi esp_http_server nvs_flash esp_netif esp_event esp_timer esp_app_format espressif__esp-sr
+    REQUIRES core esp32s3 esp_wifi esp_http_server nvs_flash esp_netif esp_event esp_timer esp_app_format espressif__esp-sr esp_driver_uart vfs
     EMBED_TXTFILES "portal.html"
 )
 
@@ -24,4 +24,36 @@ endif()
 if(SYNTH_LOAD)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE OMI_SYNTH_LOAD)
     message(STATUS "SYNTH_LOAD set — building synthetic-load sweep firmware")
+endif()
+
+# Speaker bring-up: `idf.py -DTONE_TEST=1 build` plays an alternating tone out the amp/speaker
+# instead of running the mesh — proves the DOUT->amp->speaker output path on a lone board (playout
+# otherwise sources only received frames). Dormant in a normal build. Build product with -DTONE_TEST=0.
+if(TONE_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TONE_TEST)
+    message(STATUS "TONE_TEST set — building speaker tone bring-up firmware")
+endif()
+
+# Objective speaker measurement: `idf.py -DTONE_CAP=1 build` plays a sweep while capturing the
+# board's own mic into PSRAM, then base64-dumps it over serial for host-side THD analysis (also the
+# AEC acoustic-loopback rig). Dormant in a normal build. Build product with -DTONE_CAP=0.
+if(TONE_CAP)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TONE_CAP)
+    message(STATUS "TONE_CAP set — building speaker capture/measurement firmware")
+endif()
+
+# Consumer-link bridge capture: `idf.py -DBRIDGE_CAP=1 build` records the I2S1 bridge input (phone
+# audio from the classic ESP32) to PSRAM and base64-dumps it — localizes phone-audio distortion
+# (upstream vs S3 output). Dormant in a normal build. Build product with -DBRIDGE_CAP=0.
+if(BRIDGE_CAP)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE BRIDGE_CAP)
+    message(STATUS "BRIDGE_CAP set — building bridge-input capture firmware")
+endif()
+
+# Bridge input stream: `idf.py -DBRIDGE_STREAM=1 build` streams the bridge (phone) audio as 8 kHz
+# µ-law over UART (voicelink-demo wire format) so tools/record-wav.py captures any length for
+# Whisper. Dormant in a normal build. Build product with -DBRIDGE_STREAM=0.
+if(BRIDGE_STREAM)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE BRIDGE_STREAM)
+    message(STATUS "BRIDGE_STREAM set — building bridge-input µ-law stream firmware")
 endif()

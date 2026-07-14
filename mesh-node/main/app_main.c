@@ -16,6 +16,7 @@
  * (up to OMI_MIXER_MAX_TALKERS) and sums them each playout tick — the real 2-8 node path.
  */
 #include <string.h>
+#include <math.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -26,6 +27,9 @@
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
 
 #include "omi/ports.h"
 #include "omi/timesync.h"
@@ -85,6 +89,22 @@ static omi_clock_port      g_clock;
 static uint32_t g_br_frames;
 static uint32_t g_br_samples;
 static int32_t  g_duck = DUCK_UNITY;   /* current phone duck gain (Q15), sampled by stats */
+
+#ifdef BRIDGE_STREAM
+/* G.711 µ-law encode (matches tools/voicelink-demo, decoded by tools/record-wav.py). */
+static uint8_t omi_linear2ulaw(int16_t pcm)
+{
+    const int BIAS = 0x84, CLIP = 32635;
+    int sign = (pcm >> 8) & 0x80;
+    if (sign) pcm = -pcm;
+    if (pcm > CLIP) pcm = CLIP;
+    pcm += BIAS;
+    int exponent = 7;
+    for (int mask = 0x4000; (pcm & mask) == 0 && exponent > 0; exponent--, mask >>= 1) { }
+    int mantissa = (pcm >> (exponent + 3)) & 0x0F;
+    return (uint8_t)~(sign | (exponent << 4) | mantissa);
+}
+#endif
 
 static void mix_phone_bridge(int16_t *out, bool voice_present)
 {
@@ -326,6 +346,176 @@ void app_main(void)
      * no speaker). Does not return. */
     extern void aec_test_run(void);
     aec_test_run();
+#endif
+
+#ifdef TONE_TEST
+    /* Build with -DTONE_TEST=1: bring up ONLY the I2S output and play an alternating two-tone
+     * signal out the speaker forever. Proves the DOUT->amp->speaker path + the shared BCLK/WS
+     * output — no radio, group, crypto, or mic involved. A single lone board can't otherwise make
+     * sound (playout sources only received frames). Build the product firmware with -DTONE_TEST=0. */
+    {
+        omi_audio_port a = omi_esp32s3_audio();   /* configures I2S + enables the amp (AMP_SD high) */
+        static int16_t buf[OMI_FRAME_SAMPLES];
+        const float twopi = 6.28318531f;
+        /* Frequency sweep at a fixed moderate level (~-18 dBFS). If distortion tracks specific
+         * frequencies (and not the level), it's the speaker resonating/rattling or its mounting —
+         * mechanical, not the electrical/I2S path. Each step ~1.5 s (75 frames), logged so you can
+         * name the offending band by ear against the console. */
+        const float hzs[] = { 200.0f, 300.0f, 500.0f, 800.0f, 1000.0f, 1500.0f, 2000.0f, 3000.0f };
+        const int   nhz   = sizeof(hzs) / sizeof(hzs[0]);
+        const float amp   = 4000.0f;   /* ~-18 dBFS: moderate, below clipping */
+        float ph = 0.0f;
+        int frame = 0, step = -1;
+        ESP_LOGI(TAG, "TONE_TEST: frequency sweep 200 Hz -> 3 kHz at amp=%.0f, ~1.5 s/step", (double)amp);
+        for (;;) {
+            int s = (frame / 75) % nhz;
+            if (s != step) { step = s; ESP_LOGI(TAG, "  f=%.0f Hz", (double)hzs[s]); }
+            float dph = twopi * hzs[s] / (float)OMI_SAMPLE_RATE_HZ;
+            for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
+                buf[i] = (int16_t)(amp * sinf(ph));
+                ph += dph; if (ph > twopi) ph -= twopi;
+            }
+            a.playback(a.ctx, buf, OMI_FRAME_SAMPLES);
+            frame++;
+        }
+    }
+#endif
+
+#ifdef TONE_CAP
+    /* Build with -DTONE_CAP=1: objective speaker measurement. Play a stepped 200 Hz->3 kHz sweep
+     * out the speaker while capturing this board's OWN mic (full-duplex) into PSRAM at native
+     * 16 kHz/16-bit, then dump the recording as base64 over serial (the 115200 link can't stream
+     * 256 kbit/s live, so we buffer then dump slowly). Host decodes to WAV and FFTs per tone to get
+     * real THD vs frequency — tells us if the 2-3 kHz distortion is acoustic or imagined. The
+     * speaker->air->mic capture is also the AEC acoustic-loopback rig. Build product with -DTONE_CAP=0. */
+    {
+        omi_audio_port a = omi_esp32s3_audio();
+        const float twopi = 6.28318531f;
+        const float hzs[] = { 200.0f, 300.0f, 500.0f, 800.0f, 1000.0f, 1500.0f, 2000.0f, 3000.0f };
+        const int   nhz   = sizeof(hzs) / sizeof(hzs[0]);
+        const float amp   = 4000.0f;
+        const int   frames_per = 40;                      /* 40 * 20 ms = 0.8 s per tone */
+        const int   total_fr  = nhz * frames_per;
+        const int   NS = total_fr * OMI_FRAME_SAMPLES;    /* ~102 k samples ≈ 205 KB */
+        int16_t *cap = heap_caps_malloc((size_t)NS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        int16_t  buf[OMI_FRAME_SAMPLES];
+        if (cap == NULL) { ESP_LOGE(TAG, "TONE_CAP: PSRAM alloc of %d samples failed", NS); for(;;) vTaskDelay(1000); }
+        ESP_LOGI(TAG, "TONE_CAP: sweep+capture %d frames (%.1f s) into PSRAM, then base64 dump", total_fr, NS / 16000.0);
+        float ph = 0.0f;
+        for (int fr = 0; fr < total_fr; fr++) {
+            float dph = twopi * hzs[fr / frames_per] / (float)OMI_SAMPLE_RATE_HZ;
+            for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
+                buf[i] = (int16_t)(amp * sinf(ph));
+                ph += dph; if (ph > twopi) ph -= twopi;
+            }
+            a.playback(a.ctx, buf, OMI_FRAME_SAMPLES);
+            a.capture(a.ctx, &cap[fr * OMI_FRAME_SAMPLES], OMI_FRAME_SAMPLES);   /* mic hears the acoustic output */
+        }
+        /* Silence the logger so nothing interleaves into the base64 stream, then dump forever
+         * (repeat so the host can attach after the flash-reset and still catch a whole block). */
+        esp_log_level_set("*", ESP_LOG_NONE);
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const uint8_t *raw = (const uint8_t *)cap;
+        const int nbytes = NS * 2;
+        for (;;) {
+            printf("\nOMICAP-BEGIN rate=16000 samples=%d\n", NS);
+            int col = 0;
+            for (int i = 0; i < nbytes; i += 3) {
+                uint32_t w = (uint32_t)raw[i] << 16;
+                if (i + 1 < nbytes) w |= (uint32_t)raw[i+1] << 8;
+                if (i + 2 < nbytes) w |= raw[i+2];
+                char o[4];
+                o[0] = b64[(w >> 18) & 0x3F];
+                o[1] = b64[(w >> 12) & 0x3F];
+                o[2] = (i + 1 < nbytes) ? b64[(w >> 6) & 0x3F] : '=';
+                o[3] = (i + 2 < nbytes) ? b64[w & 0x3F] : '=';
+                fwrite(o, 1, 4, stdout);
+                if ((col += 4) >= 76) { putchar('\n'); col = 0; }
+            }
+            printf("\nOMICAP-END\n");
+            fflush(stdout);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+        }
+    }
+#endif
+
+#ifdef BRIDGE_STREAM
+    /* Build with -DBRIDGE_STREAM=1: stream the consumer-link bridge input (phone audio the S3
+     * receives) continuously as 8 kHz G.711 µ-law over the console UART — the same wire format as
+     * tools/voicelink-demo, so tools/record-wav.py captures ANY length (30-60 s) for Whisper. The
+     * 16 kHz bridge is decimated 2:1 (mild 2-tap average) to fit 8 KB/s inside 115200 baud. */
+    {
+        omi_esp32s3_bridge_start();
+        static int16_t in16[OMI_FRAME_SAMPLES];
+        static uint8_t out8[OMI_FRAME_SAMPLES / 2];
+        printf("OMIVOICE-ULAW-8000\n");
+        fflush(stdout);
+        uart_vfs_dev_port_set_tx_line_endings(UART_NUM_0, ESP_LINE_ENDINGS_LF);
+        setvbuf(stdout, NULL, _IONBF, 0);
+        esp_log_level_set("*", ESP_LOG_NONE);
+        for (;;) {
+            int n = omi_esp32s3_bridge_read_block(in16, OMI_FRAME_SAMPLES);
+            if (n <= 0) continue;
+            int m = 0;
+            for (int i = 0; i + 1 < n; i += 2) {
+                int32_t avg = ((int32_t)in16[i] + in16[i+1]) >> 1;   /* 16k -> 8k */
+                out8[m++] = omi_linear2ulaw((int16_t)avg);
+            }
+            fwrite(out8, 1, (size_t)m, stdout);
+        }
+    }
+#endif
+
+#ifdef BRIDGE_CAP
+    /* Build with -DBRIDGE_CAP=1: record exactly what the S3 receives over the consumer-link bridge
+     * (I2S1 slave RX from the classic ESP32) into PSRAM, then base64-dump it. No mic, no speaker.
+     * Localizes phone-audio distortion: if this recording is clean, distortion is added at the S3
+     * speaker/amp; if it's already distorted, it's upstream (BT / classic resampler). Play phone
+     * audio during the capture window. Build product with -DBRIDGE_CAP=0. */
+    {
+        omi_esp32s3_bridge_start();
+        const int NS = 160000;   /* ~10 s at 16 kHz, ~5 s if the bridge is really running at 32 kHz */
+        int16_t *cap = heap_caps_malloc((size_t)NS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+        if (cap == NULL) { ESP_LOGE(TAG, "BRIDGE_CAP: PSRAM alloc failed"); for(;;) vTaskDelay(1000); }
+        ESP_LOGI(TAG, "BRIDGE_CAP: recording %d samples of bridge input (play phone audio now)...", NS);
+        /* Discard the first ~0.5 s so a startup DMA backlog doesn't skew the rate measurement. */
+        int16_t warm[OMI_FRAME_SAMPLES];
+        for (int k = 0; k < 25; k++) omi_esp32s3_bridge_read_raw(warm, OMI_FRAME_SAMPLES);
+        int64_t t0 = esp_timer_get_time();
+        int got = 0;
+        while (got < NS) {
+            int want = (NS - got < OMI_FRAME_SAMPLES) ? (NS - got) : OMI_FRAME_SAMPLES;
+            int n = omi_esp32s3_bridge_read_raw(&cap[got], want);   /* RAW: both slots interleaved */
+            if (n > 0) got += n;
+        }
+        int64_t dt = esp_timer_get_time() - t0;
+        int hz = (int)((int64_t)got * 1000000LL / (dt ? dt : 1));
+        ESP_LOGI(TAG, "BRIDGE_CAP: captured %d samples in %lld ms => MEASURED RATE %d Hz (expected 16000)", got, dt / 1000, hz);
+        ESP_LOGI(TAG, "BRIDGE_CAP: dumping");
+        esp_log_level_set("*", ESP_LOG_NONE);
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const uint8_t *raw = (const uint8_t *)cap;
+        const int nbytes = NS * 2;
+        for (;;) {
+            printf("\nOMICAP-BEGIN rate=16000 samples=%d\n", NS);
+            int col = 0;
+            for (int i = 0; i < nbytes; i += 3) {
+                uint32_t w = (uint32_t)raw[i] << 16;
+                if (i + 1 < nbytes) w |= (uint32_t)raw[i+1] << 8;
+                if (i + 2 < nbytes) w |= raw[i+2];
+                char o[4];
+                o[0] = b64[(w >> 18) & 0x3F];
+                o[1] = b64[(w >> 12) & 0x3F];
+                o[2] = (i + 1 < nbytes) ? b64[(w >> 6) & 0x3F] : '=';
+                o[3] = (i + 2 < nbytes) ? b64[w & 0x3F] : '=';
+                fwrite(o, 1, 4, stdout);
+                if ((col += 4) >= 76) { putchar('\n'); col = 0; }
+            }
+            printf("\nOMICAP-END\n");
+            fflush(stdout);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+        }
+    }
 #endif
 
     esp_err_t nv = nvs_flash_init();

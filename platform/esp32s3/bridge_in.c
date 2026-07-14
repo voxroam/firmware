@@ -49,10 +49,13 @@ void omi_esp32s3_bridge_start(void)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_SLAVE);
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, NULL, &s_rx));   /* RX only */
 
-    /* Match the consumer-link master exactly: 16-bit mono Philips. */
+    /* The consumer-link master frames its mono audio in a 2-slot Philips frame. A MONO slave RX
+     * here delivers BOTH slots (real audio in LEFT, the unused slot in RIGHT), which reads back as
+     * 2x samples = doubled rate + interleaved junk (measured 32 kHz, garbled). Configure the slave
+     * as STEREO and keep only the LEFT slot in the read path → true 16 kHz mono. */
     i2s_std_config_t std_cfg = {
         .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(BRIDGE_RATE),   /* slave clocks off the master; rate informs slot timing */
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
             .bclk = OMI_PIN_BRIDGE_BCLK,
@@ -62,6 +65,7 @@ void omi_esp32s3_bridge_start(void)
             .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
         },
     };
+    std_cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_16BIT;   /* explicit: don't let AUTO differ from the master */
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_rx, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
 
@@ -75,20 +79,55 @@ bool omi_esp32s3_bridge_active(void)
     return s_up && gpio_get_level(OMI_PIN_PRIO_IN) == 0;   /* active-low */
 }
 
-int omi_esp32s3_bridge_read(int16_t *dst, int n)
+/* Read `n` mono samples: the stream is stereo (2 slots/frame), so pull 2n int16 and keep the LEFT
+ * slot of each frame — the master's real audio. Single reader (the audio task) → one static
+ * de-interleave scratch is safe and lock-free. `wait` = portMAX_DELAY (blocking) or 0 (playout). */
+#define BRIDGE_MAX_N 512
+static int16_t s_stereo[BRIDGE_MAX_N * 2];
+
+static int bridge_read_left(int16_t *dst, int n, TickType_t wait)
+{
+    if (!s_up || n <= 0) {
+        return 0;
+    }
+    if (n > BRIDGE_MAX_N) {
+        n = BRIDGE_MAX_N;
+    }
+    size_t got = 0;
+    esp_err_t r = i2s_channel_read(s_rx, s_stereo, (size_t)n * 2 * sizeof(int16_t), &got, wait);
+    if (r != ESP_OK && r != ESP_ERR_TIMEOUT) {
+        got = 0;
+    }
+    int frames = (int)(got / sizeof(int16_t) / 2);   /* stereo frames = mono samples */
+    for (int i = 0; i < frames; i++) {
+        dst[i] = s_stereo[2 * i];   /* LEFT slot = the master's real audio */
+    }
+    return frames;
+}
+
+/* Blocking read for bench capture: paces at the real bridge rate, no silence padding. */
+int omi_esp32s3_bridge_read_block(int16_t *dst, int n)
+{
+    return bridge_read_left(dst, n, portMAX_DELAY);
+}
+
+/* Diagnostic: read `n` int16 straight from I2S with NO slot extraction — both slots interleaved,
+ * as the master sends them. Lets a host de-interleave and pick the real-audio slot/phase. */
+int omi_esp32s3_bridge_read_raw(int16_t *dst, int n)
 {
     if (!s_up || n <= 0) {
         return 0;
     }
     size_t got = 0;
-    /* Non-blocking (timeout 0): take whatever completed DMA buffers hold — the ring is the elastic
-     * buffer. ESP_ERR_TIMEOUT just means "not a full frame ready", and `got` still reflects the
-     * partial copy; only a hard error voids it. The playout tick must never block on this port. */
-    esp_err_t r = i2s_channel_read(s_rx, dst, (size_t)n * sizeof(int16_t), &got, 0);
-    if (r != ESP_OK && r != ESP_ERR_TIMEOUT) {
-        got = 0;
-    }
-    int have = (int)(got / sizeof(int16_t));
+    esp_err_t r = i2s_channel_read(s_rx, dst, (size_t)n * sizeof(int16_t), &got, portMAX_DELAY);
+    return (r == ESP_OK) ? (int)(got / sizeof(int16_t)) : 0;
+}
+
+int omi_esp32s3_bridge_read(int16_t *dst, int n)
+{
+    /* Non-blocking (timeout 0): take whatever completed DMA frames hold — the ring is the elastic
+     * buffer. The playout tick must never block on this port; pad silence on underrun. */
+    int have = bridge_read_left(dst, n, 0);
     for (int i = have; i < n; i++) {
         dst[i] = 0;   /* pad silence on underrun (drift / no data yet) — accounted, not guessed */
     }
