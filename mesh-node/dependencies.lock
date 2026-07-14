@@ -68,6 +68,6 @@ dependencies:
 direct_dependencies:
 - 78/esp-opus
 - espressif/esp-sr
-manifest_hash: 8faf38b8f60cbef975976440ef77f6adec6b2fb8bf0b25c493418035cd83dc6f
+manifest_hash: 82296d426b4470527f925ad03e075b81f6de202fccdc604e6ceec36b470574e5
 target: esp32s3
 version: 2.0.0

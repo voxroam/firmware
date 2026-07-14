@@ -60,6 +60,7 @@ static const char *TAG = "mesh-node";
 /* Set once in app_main before the tasks start; read-only thereafter. */
 static omi_group g_group;
 static bool      g_group_ok;
+static bool      g_aec_ok;    /* false = AEC required but not running -> TX gated (see boot) */
 static uint8_t   g_self_uid;
 
 /* Master election: start as master; stand down when a lower-UID beacon is heard (audio_task RX).
@@ -207,7 +208,7 @@ static void audio_task(void *arg)
     for (;;) {
         /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
         int n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES);
-        if (n == OMI_FRAME_SAMPLES && g_group_ok) {
+        if (n == OMI_FRAME_SAMPLES && g_group_ok && g_aec_ok) {
             int64_t a0 = esp_timer_get_time();
             aec.process(aec.ctx, mic, ref, n);
             aec_sum_us += (uint64_t)(esp_timer_get_time() - a0);
@@ -584,7 +585,23 @@ void app_main(void)
     g_clock = omi_esp32s3_clock();
     g_radio = omi_esp32s3_radio();          /* Wi-Fi + ESP-NOW */
     g_audio = omi_esp32s3_audio();          /* I2S full-duplex */
-    g_aec   = omi_esp32s3_echo_noise();     /* passthrough for now */
+#ifdef OMI_AEC_ESPSR
+    g_aec   = omi_esp32s3_echo_noise_espsr();
+    g_aec_ok = omi_esp32s3_echo_noise_espsr_ok();
+    if (!g_aec_ok) {
+        /* Do NOT transmit. Un-cancelled full-duplex in a shared speaker/mic shell is feedback in
+         * the rider's ears — worse than a silent intercom, and a serial log is invisible in a
+         * helmet. Mirrors the group-key failure path above: surface the state, never guess. */
+        ESP_LOGE(TAG, "AEC init FAILED — voice TX disabled (RX still plays). "
+                      "The node will not transmit rather than send un-cancelled mic audio.");
+    }
+#else
+    g_aec   = omi_esp32s3_echo_noise_null();
+    g_aec_ok = true;   /* declared build choice, not a failure — see mesh-node/CMakeLists.txt */
+    ESP_LOGW(TAG, "AEC backend: NONE (-DOMI_AEC=none). No echo cancellation is linked. "
+                  "Full-duplex open-mic with speaker+mic in one shell WILL feed back — this "
+                  "build is for PTT/half-duplex or physically separated transducers.");
+#endif
     omi_esp32s3_bridge_start();             /* Stage-B: I2S1 slave RX from the consumer-link (phone audio) */
     ESP_LOGI(TAG, "ports up: clock now_us=%llu", (unsigned long long)g_clock.now_us(g_clock.ctx));
 

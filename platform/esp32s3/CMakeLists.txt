@@ -26,7 +26,7 @@ idf_component_register(
         "clock_esptimer.c"
         "radio_espnow.c"
         "audio_i2s.c"
-        "echo_noise_espsr.c"
+        "echo_noise_null.c"
         "bridge_in.c"
         "board_info.c"
     INCLUDE_DIRS "include" "${CMAKE_CURRENT_SOURCE_DIR}/../../targets"

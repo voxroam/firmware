@@ -1,9 +1,10 @@
 /*
  * ESP32-S3 backends for the core port interfaces (omi/ports.h).
  *
- * Each factory returns a filled-in port vtable. The clock port is real (esp_timer); radio,
- * audio, and echo/noise are stubs to implement and verify WITH the board — they touch
- * peripherals (ESP-NOW, I2S, esp-sr) whose behavior can only be confirmed on silicon.
+ * Each factory returns a filled-in port vtable. All are real implementations, verified on
+ * silicon. The esp-sr echo/noise backend lives in its own component
+ * (platform/esp32s3_espsr) so a -DOMI_AEC=none build links no esp-sr at all; see
+ * ../../LICENSE-EXCEPTION.txt for why that separation exists.
  */
 #ifndef OMI_PORT_ESP32S3_H
 #define OMI_PORT_ESP32S3_H
@@ -13,9 +14,22 @@
 #include "omi/ports.h"
 
 omi_clock_port      omi_esp32s3_clock(void);       /* real: esp_timer */
-omi_radio_port      omi_esp32s3_radio(void);       /* stub: ESP-NOW */
-omi_audio_port      omi_esp32s3_audio(void);       /* stub: I2S */
-omi_echo_noise_port omi_esp32s3_echo_noise(void);  /* stub: esp-sr AFE */
+omi_radio_port      omi_esp32s3_radio(void);       /* real: ESP-NOW */
+omi_audio_port      omi_esp32s3_audio(void);       /* real: I2S full-duplex */
+omi_echo_noise_port omi_esp32s3_echo_noise_null(void);  /* no AEC — declared config, see echo_noise_null.c */
+
+/* esp-sr AEC backend — IMPLEMENTED BY THE OPTIONAL platform/esp32s3_espsr COMPONENT, which is
+ * only in the build when mesh-node is configured with -DOMI_AEC=espsr (it carries the esp-sr
+ * dependency; see ../../LICENSE-EXCEPTION.txt for why it is separated). Declared here, not in
+ * that component, so callers need no conditional REQUIRES — ESP-IDF's early requirements pass
+ * cannot see -D cache vars. Guard every USE with #ifdef OMI_AEC_ESPSR; referencing these
+ * without that component in the build is a link error, by design.
+ *
+ * The factory always returns a usable port: on init failure process() passes the mic through.
+ * Callers MUST check _ok() and gate TX on it — passthrough in a shared speaker/mic shell is
+ * feedback in the rider's ears, and a serial log is invisible inside a helmet. */
+omi_echo_noise_port omi_esp32s3_echo_noise_espsr(void);
+bool                omi_esp32s3_echo_noise_espsr_ok(void);
 
 /* Arrival timestamp (esp_timer µs) of the datagram from the last radio receive() — a
  * device-specific measurement hook for soft-TDMA jitter, outside the portable interface. */

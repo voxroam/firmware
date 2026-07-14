@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "app_main.c" "provisioning.c"
     INCLUDE_DIRS "."
-    REQUIRES core esp32s3 esp_wifi esp_http_server nvs_flash esp_netif esp_event esp_timer esp_app_format espressif__esp-sr esp_driver_uart vfs
+    REQUIRES core esp32s3 esp_wifi esp_http_server nvs_flash esp_netif esp_event esp_timer esp_app_format esp_driver_uart vfs
     EMBED_TXTFILES "portal.html"
 )
 
@@ -9,6 +9,9 @@ idf_component_register(
 # (mesh-node/main/aec_test.c) + the portable echo simulator; runs instead of the mesh. Dormant
 # in a normal build. Build product with -DAEC_TEST=0.
 if(AEC_TEST)
+    if(NOT OMI_AEC STREQUAL "espsr")
+        message(FATAL_ERROR "AEC_TEST benches the esp-sr canceller; it requires -DOMI_AEC=espsr.")
+    endif()
     target_sources(${COMPONENT_LIB} PRIVATE
         "aec_test.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/aec/echo_sim.c")

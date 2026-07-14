@@ -215,7 +215,7 @@ static void softap_start(void)
 
     wifi_config_t wc = { 0 };
     int sl = snprintf((char *)wc.ap.ssid, sizeof(wc.ap.ssid),
-                      "OpenMeshIntercom-%02X%02X", mac[4], mac[5]);
+                      "Voxroam-%02X%02X", mac[4], mac[5]);
     wc.ap.ssid_len = (uint8_t)sl;
     wc.ap.channel = 1;
     wc.ap.max_connection = 4;

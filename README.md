@@ -460,9 +460,19 @@ than one implementation, and you are not obliged to use ours:
    AEC is mandatory for the **default** configuration — full-duplex open-mic, speaker and mic in
    one helmet shell — not for every configuration.
 
-**Honest status:** the port makes 1–3 possible; the build does not yet expose them.
-`platform/esp32s3` pulls `esp-sr` unconditionally and there is no selectable null backend
-on-target, so an S3 build links it today and relies on the permission.
+**Selecting a backend** (verified 2026-07-14 by building both):
+
+```
+idf.py -DOMI_AEC=espsr build   # default — links esp-sr, relies on the permission
+idf.py -DOMI_AEC=none  build   # links NO esp-sr — permission not needed
+```
+
+The split is structural, not a `#ifdef`: `platform/esp32s3_espsr` is a separate component
+carrying the dependency, so `none` never adds that directory and never resolves `esp-sr`.
+Verified: the `espsr` image carries 4 `aec_*` symbols, `none` carries **0**, and
+`espressif__esp-sr` is absent from the `none` build's component list entirely (image is 56 KB
+smaller). `none` is for **PTT/half-duplex or physically separated transducers** — it will feed
+back on full-duplex open-mic in one shell, and the build prints a warning saying so.
 
 **Re-verify a dependency's license before vendoring it** — and check the one you already have.
 The false claim above was load-bearing: by asserting a dependency forced the license, it meant

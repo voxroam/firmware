@@ -14,8 +14,11 @@
  * NOTE: this is the BARE AEC (echo only). Noise suppression is the full-AFE feed/fetch pipeline
  * (see firmware/docs/aec.md) — a separate, asynchronous stage not yet in the real-time path.
  *
- * On AEC init failure the error is logged and process() passes mic through (echo uncancelled but
- * the node still runs) — surfaced loudly, never silent.
+ * On AEC init failure process() passes the mic through, and omi_esp32s3_echo_noise_espsr_ok()
+ * returns false. The caller MUST act on that. A serial ESP_LOGE is NOT "surfacing" it: nobody is
+ * attached to a UART inside a helmet at 100 km/h, and un-cancelled full-duplex in a shared
+ * speaker/mic shell is feedback in the rider's ears — worse than not transmitting at all. This
+ * file reports; app_main decides (it disables voice TX, mirroring the group-key failure path).
  */
 #include "omi_port_esp32s3.h"
 
@@ -76,7 +79,7 @@ static void process(void *ctx, int16_t *mic, const int16_t *speaker_ref, int fra
     }
 }
 
-omi_echo_noise_port omi_esp32s3_echo_noise(void)
+omi_echo_noise_port omi_esp32s3_echo_noise_espsr(void)
 {
     /* Force the adaptive-filter state into INTERNAL RAM. The simple aec_create() lands it in
      * PSRAM, and the per-sample filter MACs thrash it — ~10 ms/frame, which drops the audio loop
@@ -96,15 +99,20 @@ omi_echo_noise_port omi_esp32s3_echo_noise(void)
         s.in_ref  = aligned(AEC_RING_CAP);
         s.out_buf = aligned(AEC_RING_CAP);
         if (!s.in_mic || !s.in_ref || !s.out_buf) {
-            ESP_LOGE(TAG, "ring alloc failed — AEC disabled (passthrough)");
+            ESP_LOGE(TAG, "ring alloc failed — AEC NOT running (reported via _ok(); caller must gate TX)");
             s.aec = NULL;
         } else {
             ESP_LOGI(TAG, "esp-sr AEC up (chunk=%d, VOIP_LOW_COST, flen=2, internal RAM)", s.chunk);
         }
     } else {
-        ESP_LOGE(TAG, "aec_create failed — AEC disabled (passthrough)");
+        ESP_LOGE(TAG, "aec_create failed — AEC NOT running (reported via _ok(); caller must gate TX)");
     }
     s.in_count = s.out_count = 0;
     omi_echo_noise_port p = { .ctx = &s, .process = process };
     return p;
+}
+
+bool omi_esp32s3_echo_noise_espsr_ok(void)
+{
+    return s.aec != NULL;
 }
