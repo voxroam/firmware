@@ -1,4 +1,4 @@
-# Open Mesh Intercom
+# Voxroam
 
 An open-source motorcycle helmet intercom: a small self-healing voice mesh (2–8 riders)
 with a separate consumer link for phone, music, and navigation audio.
