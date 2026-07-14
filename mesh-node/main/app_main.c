@@ -84,6 +84,17 @@ static omi_clock_port      g_clock;
 #define DUCK_ATTACK   10800   /* per-frame Q15 step DOWN toward FLOOR (~2.5 frames ≈ 50 ms) */
 #define DUCK_RELEASE   1800   /* per-frame Q15 step UP toward UNITY  (~15 frames ≈ 300 ms) */
 
+/* Speaker output stage: drive gain -> soft limiter. The bridge/phone source runs hot (~-6 dBFS)
+ * and the MAX98357A adds ~9 dB. A flat gain clips the speaker at ~-18 dB (loud content) so the safe
+ * flat level was -20 dB; the limiter instead drives louder (better over road noise) and only shaves
+ * the peaks, hard-capping at the amp-clean ceiling found on the bench. Tune GAIN up for loudness,
+ * KNEE/CEIL to the amp's clean-output limit. 32768 = 0 dB. */
+#define OMI_SPK_GAIN_Q15  5800   /* ~-15 dB drive into the limiter (louder average than the -20 dB flat) */
+#define OMI_LIM_KNEE      1500   /* ~-27 dBFS: soft-knee onset (4:1 compression above) */
+#define OMI_LIM_CEIL      2200   /* ~-23.5 dBFS: hard ceiling at the amp/5V SUSTAINED-power limit (dense
+                                  * content sags the rail before peak-clipping). Raising it needs a stiffer
+                                  * 5V supply / bulk cap, not firmware. */
+
 /* Bridge activity, sampled by the 1 Hz stats: frames with PRIO asserted, and real (non-padded)
  * samples pulled from I2S1 — the direct "phone audio is reaching the S3" signal. */
 static uint32_t g_br_frames;
@@ -105,6 +116,19 @@ static uint8_t omi_linear2ulaw(int16_t pcm)
     return (uint8_t)~(sign | (exponent << 4) | mantissa);
 }
 #endif
+
+/* Soft peak limiter: unity below the knee, 4:1 compression above it toward a hard ceiling set at the
+ * amp's clean-output limit. Lets the drive gain run hot for loudness without the transient peaks
+ * clipping the speaker (voice/nav tolerate the compression fine). */
+static inline int16_t omi_soft_limit(int32_t v)
+{
+    int32_t a = v < 0 ? -v : v;
+    if (a > OMI_LIM_KNEE) {
+        a = OMI_LIM_KNEE + ((a - OMI_LIM_KNEE) >> 2);
+        if (a > OMI_LIM_CEIL) a = OMI_LIM_CEIL;
+    }
+    return (int16_t)(v < 0 ? -a : a);
+}
 
 static void mix_phone_bridge(int16_t *out, bool voice_present)
 {
@@ -271,6 +295,10 @@ static void audio_task(void *arg)
             omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
             int64_t mdt = esp_timer_get_time() - m0;
             mix_phone_bridge(out, dn > 0);   /* Stage-B: fold in phone audio (ducked), before AEC ref */
+            for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
+                int32_t s = ((int32_t)out[i] * OMI_SPK_GAIN_Q15) >> 15;   /* drive gain */
+                out[i] = omi_soft_limit(s);                               /* then limit peaks */
+            }
             audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
             memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference (incl. phone) */
             st_dec += dn;
