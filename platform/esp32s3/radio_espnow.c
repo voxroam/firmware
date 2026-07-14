@@ -108,6 +108,9 @@ static void radio_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+#ifdef LOW_TX_POWER
+    esp_wifi_set_max_tx_power(20);   /* 5 dBm: shrink the radio current spike for a weak board (bench-only) */
+#endif
     ESP_ERROR_CHECK(esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));  /* low latency for voice */
 

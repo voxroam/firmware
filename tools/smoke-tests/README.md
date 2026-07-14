@@ -15,13 +15,22 @@ smoke test below.
 
 Each prints structured `[PASS]`/`[FAIL]`/`[INFO]`/`[WARN]` lines and a final `[VERDICT]`.
 
-## Prerequrisites
+## Prerequisites
 
-ESP-IDF v5.4 with **Python 3.12** on PATH (the machine default 3.14 breaks IDF):
+ESP-IDF v5.4 with **Python 3.12** on PATH (the machine default 3.14 breaks IDF).
+
+The two chips use **different IDF checkouts** — do not share one:
 
 ```bash
-. $HOME/esp/esp-idf/export.sh
+# S3 apps (s3-node, mic-check)
+. $HOME/esp/esp-idf/export.sh          # release/v5.4 branch tip
+
+# classic ESP32 (classic-consumer) — must be the v5.4.3 tag, see below
+. $HOME/esp/esp-idf-v5.4.3/export.sh
 ```
+
+The branch-tip clone (`~/esp/esp-idf`) has an A2DP-sink regression, so building
+`classic-consumer` against it reproduces the decoder crash described under classic-consumer.
 
 The serial port name varies per board/reconnect on macOS — let `idf.py` auto-detect it
 (omit `-p`), or find it by diffing `ls /dev/cu.*` before/after plugging in.
@@ -74,30 +83,21 @@ auto-accepted (Just Works); that is a bench-test convenience only, not product b
 If your classic dev board is not 4 MB flash, edit `CONFIG_ESPTOOLPY_FLASHSIZE_*` in
 `sdkconfig.defaults`.
 
-### Known issue (deferred) — SBC decode crash on audio start
+### Resolved — SBC decode crash on audio start (build against v5.4.3)
 
-Verified 2026-07-12 on ESP32 rev v1.0 (BT MAC XX:XX:XX:XX:XX:XX): pairing, A2DP connect,
-AVRCP connect, codec (SBC) negotiation, and `A2DP audio state=STARTED` all succeed — so the
-**BT-Classic radio + A2DP link are hardware-verified**. But the moment PCM should flow, the
-BT stack panics inside its own SBC decoder:
+Observed 2026-07-12: pairing, A2DP connect, AVRCP connect, SBC negotiation and
+`A2DP audio state=STARTED` all succeed, then the BT stack panics `LoadProhibited` in
+`FindSyncword` (`decoder-sbc.c:83`) as it decodes the first frame.
 
-```
-Guru Meditation Error: LoadProhibited
-FindSyncword                     decoder-sbc.c:83
-OI_CODEC_SBC_DecodeFrame         decoder-sbc.c:252
-btc_a2dp_sink_handle_inc_media   btc_a2dp_sink.c:573
-osi_thread_generic_event_handler thread.c:433
-```
+**Cause:** an ESP-IDF `release/v5.4` **branch-tip (v5.4.4-dev) regression** in Bluedroid's
+A2DP-sink SBC decoder — **not our code**. The stock `classic_bt/a2dp_sink_stream` example
+crashes identically on the branch tip, and the stock example runs clean on v5.4.3. Filed
+upstream as [espressif/esp-idf#18835](https://github.com/espressif/esp-idf/issues/18835).
 
-The faulting address is a saved return address used as a data pointer → stack overflow in the
-Bluedroid task that runs the media handler (SBC decode is stack-heavy). `CONFIG_BT_BTC_TASK_STACK_SIZE`
-is the default **3072**, too small for the sink decode path.
-
-**Candidate fix (untested):** raise `CONFIG_BT_BTC_TASK_STACK_SIZE` (try 6144–8192) in
-`sdkconfig.defaults`; if it still panics, confirm which osi-thread stack the decoder runs on in
-`btc_a2dp_sink.c` and size that. This is a test-app config bug only — **not** a hardware fault;
-it does not block hardware acceptance. The `[PASS] A2DP stream` line is the only check that
-depends on the fix.
+**Fix:** build the classic side against the **v5.4.3** tag in its own clone
+(`~/esp/esp-idf-v5.4.3`), keeping the S3 on `~/esp/esp-idf`. Setup and the full analysis are in
+`../../docs/consumer-link.md` → Toolchain. The `[PASS] A2DP stream` line cannot pass under the
+branch tip.
 
 ## mic-check (INMP441 I2S capture)
 

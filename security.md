@@ -110,7 +110,7 @@ Right-sized to authentication, not secrecy. Details finalize with the platform; 
 
 The node has one physical control (PTT) and no keyboard, so the phrase is entered over a
 **SoftAP captive portal**, following ELRS's WiFi-config model. The ESP32 serves an AP
-(`AP`/`AP+STA` mode is native — see the board spec), a phone joins it, and a browser page
+(`AP`/`AP+STA` mode is native to the ESP32), a phone joins it, and a browser page
 sets the phrase, which is stored to NVS. No app, no cable, no QR.
 
 Decisions (differ from literal ELRS where the topology/threat model forces it):
@@ -147,7 +147,7 @@ reasonable rather than merely tolerated.
 
 **Typo recovery — exception, explicit, user-initiated.** A phrase mistyped at home derives a
 *different* group, so the node **never joins** — surfaced immediately by the join-state
-indication (Searching vs. Joined; see the status-LED states in `hardware/schematics/wiring-devkitc-digital.md`
+indication (Searching vs. Joined; see the status-LED states in the [hardware repo's digital-node wiring](https://github.com/voxroam/hardware/blob/main/schematics/devkitc-digital/wiring.md)
 and the production audio cues noted there), never silent dead air. The
 remedy is to **re-provision on the spot** via the same portal, accepting the weaker
 public-place privacy for that one exceptional session. This is a surfaced error + deliberate
@@ -181,7 +181,7 @@ equivalent to the pre-shared phrase.
 
 ## Failure handling — no silent defaults
 
-Consistent with the project rule (`CLAUDE.md` → Working agreements):
+Consistent with the project rule — **no fallbacks, no silent default values**: on error, throw/log and surface it rather than papering over it with a default:
 
 - A packet that **fails authentication** (bad tag) is **dropped and accounted for** —
   surfaced as a rejected/unauthenticated counter — not silently ignored. A rising count is

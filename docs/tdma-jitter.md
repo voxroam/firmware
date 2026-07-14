@@ -102,8 +102,10 @@ then seal + frame + broadcast `k` copies with distinct originator UIDs (disjoint
 board, `0x00+` master / `0x40+` slave — nonce is `originator‖seq`, so each is a valid,
 non-nonce-reusing, correctly-deduped frame). `k` ramps 1→10, one step / 8 s, in lockstep off
 the shared disciplined clock (`omi_timesync_now`), so aggregate channel load `= kA + kB` is
-well-defined. Built with `OMI_SYNTH_LOAD=1 idf.py build` (dormant otherwise — never in the
-product firmware). New metrics: `txf` (frames sent/s), `rxok` (opened+deduped/s), `rxdrop`
+well-defined. Built with `idf.py -DSYNTH_LOAD=1 build` (dormant otherwise — never in the
+product firmware). `SYNTH_LOAD` is the CMake cache variable; `OMI_SYNTH_LOAD` is the compile
+definition it sets (`mesh-node/main/CMakeLists.txt:20-26`) — setting the latter on the command
+line does nothing and silently builds **product** firmware. New metrics: `txf` (frames sent/s), `rxok` (opened+deduped/s), `rxdrop`
 (RX-queue overflow/s, counted in `radio_espnow.c`).
 
 ## Result — no saturation cliff
@@ -171,12 +173,27 @@ receiver then decodes `k` distinct streams), and the audio task times each `omi_
 | **7 (8-node mesh)** | **6.3 ms** | 8.6 ms | **~31%** |
 
 Each additional talker costs ~0.75 ms (one Opus 16 kHz decode + a 320-sample add). At the full
-8-node target — a node hearing 7 others — decode+mix takes **~6.3 ms mean / ~8.6 ms worst-case,
-~31 % of the frame budget**, leaving the rest of the 20 ms on that core for the single encode
-(~1.7 ms) + capture. Mixer boots fine with 8 decoders (the 8 MB PSRAM absorbs their heap;
+8-node target — a node hearing 7 others — the tick takes **~6.3 ms mean / ~8.6 ms worst-case,
+~31 % of the frame budget**. Note the tick is defined above as **1 encode + N decode + mix**, so
+**the encode is already inside these numbers** — it must not be added again. (The k=1 row,
+~1.7 ms, is encode + *one* decode + mix, not the encode alone; the encode's isolated cost was
+never measured.) What the 20 ms must still cover beyond the tick: I2S capture/playout, the AEC,
+timesync and ESP-NOW send. Mixer boots fine with 8 decoders (the 8 MB PSRAM absorbs their heap;
 internal RAM is untouched). Delivery held ~99 %, RX-queue drops ≤ 1/s across the sweep.
 
-**Conclusion: the whole 2–8 node receive path fits comfortably on one S3 core.** The last
-speaker-independent scaling question is answered — and again, not by TDMA. Everything testable
-without acoustic hardware now checks out; what remains (esp-sr AEC, and a real relay/self-heal
-topology) is genuinely gated on a speaker and on 4+ boards respectively.
+**Conclusion: decode+mix alone is not the bottleneck — but this sweep ran with NO AEC.** That is
+the load-bearing caveat. `aec.md` measures the esp-sr AEC at **~7.6 ms** on this same core and
+reaches the opposite verdict ("headroom is thin"). On paper the two sum to **~13.9 ms mean /
+~16.2 ms worst case** of the 20 ms frame — and at just 1 talker the audio loop already only
+reaches **~48 of 50 fps**, so ~4% of deadlines are missed before the mixer is loaded at all.
+
+⇒ **The combined AEC + 7-talker mixer load on one core is UNMEASURED.** They were measured in
+separate sessions, in separate builds, never together. Nothing here supports "fits comfortably";
+the reconciled budget lives in `aec.md` → *Frame budget on core 1* — treat that as canonical.
+
+Status of what remains:
+- **esp-sr AEC is integrated and live** (~48 fps, `aec.md`, same date) — **not** speaker-gated as
+  code. What is speaker-gated is its **real acoustic validation**; every ERLE number to date is
+  against a software echo simulator.
+- **Relay / self-heal topology** — unimplemented; needs 4+ boards.
+- **AEC + multi-talker CPU together** — needs no new hardware, just a combined run. Untested.

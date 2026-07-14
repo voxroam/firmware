@@ -1,7 +1,7 @@
 # AEC echo-simulation samples
 
 Fully synthetic reference material for developing acoustic echo cancellation (AEC) **before a
-physical speaker exists** — see `../echo_sim.h` and `firmware/docs/aec.md`. Every file here is
+physical speaker exists** — see `../echo_sim.h` and `../../../docs/aec.md`. Every file here is
 generated (TTS voices + the deterministic `echo_sim` + a synthesized noise bed); **no personal
 recordings**. Regenerate with `sh regen.sh` (needs macOS `say`, cmake/ninja, python3).
 
@@ -45,7 +45,7 @@ The synth bed is a guess. To substitute a real recording (e.g. GoPro riding audi
 `OMI_NOISE_WAV` to a **16 kHz mono** WAV when running the demo:
 
     ffmpeg -i ride.mp4 -ac 1 -ar 16000 -ss 300 -t 40 noise16.wav
-    OMI_NOISE_WAV=noise16.wav ./aec_echo_demo near.wav far.wav out.wav -6 6
+    OMI_NOISE_WAV=noise16.wav ../../../host/build/aec_echo_demo near.wav far.wav out.wav -6 6
 
 Caveat: a GoPro mic is wind-*exposed* (bike/chin mount), while the helmet intercom mic is
 sheltered near the mouth — so GoPro noise likely *overstates* wind versus what the intercom mic

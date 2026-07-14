@@ -1,7 +1,7 @@
 # Host build (laptop, no ESP32)
 
 Builds and tests the portable `core/` on a development machine, so protocol/audio logic can
-be developed and validated before hardware — and in CI. See `firmware/README.md` → Build
+be developed and validated before hardware — and in CI. See `../README.md` → Build
 sequencing.
 
 ## Toolchain (macOS)
@@ -19,9 +19,9 @@ xcode-select --install   # if clang is missing
 ## Build & test
 
 ```
-cmake -S firmware/host -B firmware/host/build -G Ninja
-cmake --build firmware/host/build
-ctest --test-dir firmware/host/build --output-on-failure
+cmake -S host -B host/build -G Ninja
+cmake --build host/build
+ctest --test-dir host/build --output-on-failure
 ```
 
 ## What's here now
@@ -38,15 +38,21 @@ ctest --test-dir firmware/host/build --output-on-failure
 | Clock discipline (EMA) | `core/src/timesync.c` | ✅ `test_timesync` | no |
 | TDMA slot map (master-arbitrated) | `core/src/slotmap.c` | ✅ `test_slotmap` | no |
 | Master election (staggered by UID) | `core/include/omi/election.h` | ✅ `test_election` | no |
+| Multi-talker mixer (per-talker jitter buffer + decoder) | `core/src/mixer.c`, `core/include/omi/mixer.h` | — | no |
+| Echo simulator (delay + IR + coloring + soft-clip) | `tools/aec/echo_sim.c` | ✅ ctest `echo_sim` | no |
 | WAV I/O | `host/wav.c` | — (host only) | no |
 | End-to-end pipeline demo | `host/pipeline_demo.c` | run it, listen | no |
+| AEC echo demo (adds simulated echo to a WAV) | `host/aec_echo_demo.c` | run it, listen | no |
 | Multi-node mesh sim (sync + slots + self-heal) | `host/mesh_sim.c` | ✅ ctest `mesh_sim` | no |
 
 Run the demos:
-- `./firmware/host/build/pipeline_demo [in.wav] [out.wav]` — voice path (16 kHz mono WAV; no
+- `./host/build/pipeline_demo [in.wav] [out.wav]` — voice path (16 kHz mono WAV; no
   input = 2 s tone): encode → seal → lossy channel → open → dedup → jitter → decode/conceal.
-- `./firmware/host/build/mesh_sim` — clock-sync convergence across N drifting nodes under
+- `./host/build/mesh_sim` — clock-sync convergence across N drifting nodes under
   beacon loss + jitter; prints residual error and passes/fails a bound.
+- `./host/build/aec_echo_demo near.wav far.wav out.wav [coupling_db] [snr_db]` — renders the
+  simulated speaker→mic echo so a human can hear it. Samples + parameters:
+  `../tools/aec/samples/`.
 
 ## Full-mesh R&D track — steps 1–3 landed in simulation
 
@@ -58,9 +64,10 @@ all pass in `mesh_sim`. What the sim does NOT yet stress (honest gaps):
   logic handles it but it isn't stress-tested);
 - clock **holdover** over long gaps (here the gap is ~1 s and nodes re-lock cleanly).
 
-The next real frontier is **hardware**: implement the ESP32-S3 `ports.h` backends (ESP-NOW,
-I2S, esp-sr AEC, esp_timer) and confront the things sim cannot answer — soft-TDMA jitter on
-real 802.11, and the real-time CPU budget with audio + AEC + mesh on two cores.
+The ESP32-S3 backends for these `ports.h` interfaces (ESP-NOW, I2S, esp-sr AEC, `esp_timer`)
+are implemented in `../platform/esp32s3/` and validated on hardware — see
+`../mesh-node/README.md` → Status. What hardware answered that sim could not:
 
-The ESP32-S3 backends (ESP-NOW, I2S, esp-sr AEC, esp_timer) come when boards arrive; they
-implement the same `ports.h` interfaces.
+- **Soft-TDMA jitter on real 802.11** — `../docs/tdma-jitter.md`.
+- **The real-time CPU budget** with audio + AEC + mesh on two cores — `../docs/aec.md` →
+  The CPU story (the AEC alone is ~7.6 ms of the 20 ms frame; headroom at 7 talkers is thin).

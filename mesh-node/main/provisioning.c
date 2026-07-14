@@ -224,6 +224,9 @@ static void softap_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
+#ifdef LOW_TX_POWER
+    esp_wifi_set_max_tx_power(20);   /* 5 dBm: shrink the radio current spike for a weak board (bench-only) */
+#endif
 
     ESP_LOGI(TAG, "SoftAP '%s' up — portal at http://192.168.4.1", (char *)wc.ap.ssid);
 }

@@ -1,5 +1,8 @@
 # voicelink-demo — hear the two-node link by recording it on the laptop
 
+> **Superseded by `../../mesh-node`**, which now carries real Opus voice over the real mesh on
+> hardware. Retained as a minimal ESP-NOW + I2S reference.
+
 Proves the intercom voice path end-to-end **without a speaker**: board A (in another room, on a
 powerbank) captures its mic and broadcasts it over ESP-NOW; board B (on the laptop) receives it
 and streams the audio out USB-serial, where `tools/record-wav.py` captures it to a WAV you play
@@ -15,13 +18,16 @@ Both boards run the same firmware (TX mic + RX→UART). A transmits; B is record
 ## 1. Flash both boards
 
 ```bash
-cd firmware/tools/voicelink-demo
+cd tools/voicelink-demo
 idf.py set-target esp32s3
 idf.py build
 idf.py -p /dev/cu.PORT_A flash
 idf.py -p /dev/cu.PORT_B flash
 ```
 Wire an INMP441 to **each** board (VDD→3V3, GND→GND, L/R→GND, SCK→42, WS→41, SD→21).
+
+> Both bench FTDI adapters share the serial `A5069RR4`, so only **one board enumerates at a
+> time**: flash board A, unplug it, then plug in and flash board B.
 
 ## 2. Two-room test
 
@@ -31,7 +37,7 @@ Wire an INMP441 to **each** board (VDD→3V3, GND→GND, L/R→GND, SCK→42, WS
 - **Board B** (recorder): keep on the **laptop USB**.
 
 ```bash
-cd firmware/tools
+cd tools
 python3 record-wav.py /dev/cu.PORT_B 20 remote-room.wav   # talk into board A during the 20 s
 afplay remote-room.wav                                    # macOS; or any player
 ```

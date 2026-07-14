@@ -14,12 +14,20 @@ Related: `smoke-tests/README.md` (test details), `../mesh-node/README.md` (build
 - [ ] **Antenna on first.** Plug a **2.4 GHz U.FL T-dipole** into the WROOM-1U IPEX socket
       before powering. Required for the radio to work at all, and for valid RSSI in the smoke
       test. (Steps 1–3 don't transmit, but plug it now so it isn't forgotten.)
-- [ ] Python 3.12 on PATH + source IDF (needed for the smoke-test flash; the inspect script
-      locates esptool itself):
+- [ ] Python 3.12 on PATH + source the IDF for the chip you are bringing up (needed for the
+      smoke-test flash; the inspect script locates esptool itself):
   ```sh
   export PATH="/opt/homebrew/opt/python@3.12/libexec/bin:$PATH"
-  . $HOME/esp/esp-idf/export.sh          # expect: ESP-IDF v5.4.4
+
+  # S3 boards:
+  . $HOME/esp/esp-idf/export.sh          # expect: ESP-IDF v5.4.4-dev (release/v5.4 tip)
+
+  # classic ESP32 boards:
+  . $HOME/esp/esp-idf-v5.4.3/export.sh   # expect: ESP-IDF v5.4.3
   ```
+  The v5.4.4-dev branch tip has an A2DP-sink SBC decoder regression, so step 4's classic pass
+  criterion (`[PASS] A2DP stream`) **cannot pass under it** — the classic branch must use
+  v5.4.3 (`../docs/consumer-link.md` → Toolchain).
 
 ## 1 — Physical inspection (before USB)
 
@@ -41,7 +49,7 @@ comm -13 /tmp/before.txt /tmp/after.txt   # new line = your board
 ## 3 — Non-destructive inspection
 
 ```sh
-cd firmware/tools
+cd tools
 ./incoming-inspect.sh --expect s3 --label node-1        # classic: --expect classic --label consumer-a
 ```
 Add `--port /dev/cu.XXXX` only if it reports more than one candidate.
@@ -65,7 +73,12 @@ cd smoke-tests/s3-node                 # classic: cd smoke-tests/classic-consume
 idf.py set-target esp32s3              # classic: set-target esp32
 idf.py build flash monitor            # Ctrl-] to exit monitor
 ```
-If flash can't enter download mode (native-USB S3): hold **BOOT**, tap **RST**, release BOOT, retry.
+The S3's **native USB is dead on the bench boards** — flash over the **external FTDI**. Auto-reset
+works once the jumper GND returns are right; if download mode still can't be entered, hold
+**BOOT**, tap **RST**, release BOOT, retry.
+
+> The board switches to USB power when a cable is plugged in, which starves a 5 V-pin feed. To
+> monitor a board that is **externally powered**, use a **data-only cable**.
 
 **S3 pass criteria** (serial):
 - [ ] `[PASS] PSRAM 1 MB write/read verify` and `PSRAM detected: 8.00 MB`

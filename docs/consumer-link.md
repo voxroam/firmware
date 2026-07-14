@@ -4,9 +4,15 @@ Your **own** phone's audio (navigation, and optionally calls later) plays throug
 mixed *locally* with intercom voice. Not shared across riders (nav is position-specific; a flat
 mesh has no rider↔passenger pairing). One BT link only: a private phone→own-node A2DP sink.
 
-Everything here is **voice-grade** (nav prompts and call audio are speech, not music), so the
-whole path is **16 kHz mono** — the same rate as the intercom. No music fidelity to chase, no
-48 kHz stereo, no AVRCP transport controls.
+The whole path is **16 kHz mono** — the same rate as the intercom — and **this is a deliberate
+choice to degrade, not an absence of music.** Music *does* traverse this path: the phone
+pre-mixes nav + music before A2DP, so whatever is playing arrives here and is ducked as one
+stream. (Playing your own music locally is fine; only *sharing* it across riders is the
+non-goal.) 16 kHz mono is chosen anyway because the content that must stay intelligible is
+speech (nav prompts, calls), the destination is a single small helmet speaker under road noise,
+and matching the intercom rate keeps one clock and one mixer. The cost is real and accepted:
+**local music is resampled down to voice grade and will sound like it.** No 48 kHz stereo path
+is planned.
 
 ## Two chips (the S3 has no Classic Bluetooth)
 
@@ -24,14 +30,16 @@ A2DP/HFP are **Classic BT**, which the ESP32-S3 lacks (BLE-only). So the phone l
       → I2S0 DOUT → amp → speaker
 ```
 
-The phone pre-mixes nav+music before A2DP, so the node sees one "phone audio" stream.
+The node sees one opaque "phone audio" stream — nav and music arrive already mixed by the phone
+and cannot be separated over plain A2DP.
 
 ## Bridge pin map / wiring (Stage B)
 
 S3 side is fixed by the board target (`OMI_PIN_BRIDGE_*`); the consumer side is this app's choice.
 The consumer chip is I2S **master** (generates BCLK/WS), the S3 is **slave**.
 
-Pins per `hardware/schematics/wiring-devkitc-digital.md` (the authoritative wiring diagram).
+Pins per the authoritative wiring diagram, in the separate hardware repo:
+<https://github.com/voxroam/hardware/blob/main/schematics/devkitc-digital/wiring.md>.
 
 | Signal | consumer (classic ESP32) | → | S3 (`board_devkitc_digital.h`) |
 |---|---|---|---|
@@ -54,8 +62,11 @@ audio" (no false trigger). The consumer chip is I2S **master**; the S3 is **slav
 ## Phone calls (HFP) — DEFERRED, but reserved
 
 Calls are two-way (you hear the caller *and* your voice goes to the phone), which needs a
-**reverse bridge**: S3's **already-AEC'd** mic → consumer → phone (the AEC then also kills call
-echo for free). Decided design for when it lands:
+**reverse bridge**: S3's **already-AEC'd** mic → consumer → phone. That *should* also cancel
+call echo — but only if the call audio is inside the AEC reference (as the phone-bridge audio is
+today), and the AEC has **never been validated against real acoustic echo at all** (see
+`aec.md`). Treat "call echo handled for free" as an **unverified expectation**, not a property.
+Decided design for when it lands:
 - **Private call only** — a call takes you out of the intercom (mic → phone), not a conference.
 - **No node call-control / no buttons** (a button-dance is wrong on a manual-clutch bike):
   answer/reject on the phone itself; **no auto-answer**; phone-in-pocket ring = missed (accepted).
@@ -84,7 +95,7 @@ git clone -b v5.4.3 --depth 1 --recurse-submodules --shallow-submodules \
 ~/esp/esp-idf-v5.4.3/install.sh esp32
 # per build (python3.12 must be `python3` on PATH — the machine default breaks IDF v5.4):
 source ~/esp/esp-idf-v5.4.3/export.sh
-cd firmware/consumer-link && rm -rf build sdkconfig && idf.py set-target esp32 build
+cd consumer-link && rm -rf build sdkconfig && idf.py set-target esp32 build   # from the repo root
 ```
 
 ## Build / validation phases
@@ -93,14 +104,27 @@ cd firmware/consumer-link && rm -rf build sdkconfig && idf.py set-target esp32 b
    `voxroam`), receive nav/any audio, decode, resample to 16 kHz mono, drive the I2S-out pipeline.
    **Validated 2026-07-13:** `A2DP audio STARTED` → steady `out=… ~16000 Hz eff streaming=1`
    sustained (SBC decode + mono downmix + 44.1k→16k resample + I2S master out + PRIO), no crash.
-2. **Phase 2 (wire the 4-wire bridge):** S3 I2S1 bridge-in + mix into playout + duck + PRIO.
-   Verify the mixed stream by recording (like the voice demo).
+   **This validation was incomplete.** The same I2S-out path carried a latent **2× rate + L/R
+   channel-swap framing bug**, found and fixed 2026-07-14 (fix: classic side duplicates mono into
+   both I2S slots; S3 reads stereo/left with an explicit 16-bit width). The `~16000 Hz` counter
+   is exactly the metric that **masked** it — it is paced by playout, so it read "steady 16 kHz"
+   while the audio was garbled. A rate counter cannot validate framing. Re-validated end-to-end
+   2026-07-14 by decoding the recovered audio with whisper — the only check that caught it.
+2. **Phase 2 (wire the 4-wire bridge) — DONE, validated 2026-07-14:** S3 I2S1 bridge-in + mix
+   into playout + PRIO, phone→classic→S3 confirmed clean end-to-end (whisper-verified, steady
+   16 kHz). **Still unvalidated: ducking.** `DUCK_FLOOR` / `DUCK_ATTACK` / `DUCK_RELEASE` exist
+   in code only (`mesh-node/main/app_main.c:82-85`) and have **never been exercised against a
+   live intercom talker** — the −15 dB depth and the 50/300 ms attack/release times below are
+   design intent, not measured behavior.
 3. **Speaker-gated:** hear nav + intercom mixed acoustically (same gate as the AEC).
 
 ## Notes / follow-ups
 
 - Pairing: phase 1 uses SSP "Just Works" + accept (bench). Product needs bonded-only + a pairing
-  window (see `security.md`) — a follow-up, not phase 1.
+  window (see `../security.md`) — a follow-up, not phase 1.
 - Resampler: phase 1 uses linear interpolation (fine for voice); upgrade to polyphase if needed.
-- AVRCP must be *initialized* even though unused — phones open an AVRCP channel and Bluedroid
-  derefs the handlers (NULL-deref panic otherwise). Learned in the `classic-consumer` smoke test.
+- AVRCP-TG is initialized **and used**, for **absolute volume**: the phone's volume slider sends
+  `SET_ABSOLUTE_VOLUME`, and this sink applies it (`consumer-link/main/app_main.c:105-121,228,335-337`
+  — `osamp * s_volume / 127`). AVRCP **transport controls** (play/pause/skip) remain unused.
+  Initialization is required either way: phones open an AVRCP channel and Bluedroid derefs the
+  handlers (NULL-deref panic otherwise). Learned in the `classic-consumer` smoke test.

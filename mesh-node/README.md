@@ -3,8 +3,31 @@
 The mesh + audio node. An ESP-IDF app that pulls in the portable `../core` and the S3 port
 backends `../platform/esp32s3` as out-of-tree components.
 
-**Status: scaffolding.** It cross-compiles to a real S3 image and lays out the dual-core
-split, but the peripheral backends are stubs — see below.
+## Status
+
+Validated on hardware:
+
+- **Full-duplex Opus voice over ESP-NOW**, open-mic (no PTT), AES-CCM sealed, ~48 fps sustained
+  with `conceal=0` (`../docs/aec.md` → The CPU story).
+- **Multi-talker mixer** — one jitter buffer + one Opus decoder per remote originator, summed
+  per playout tick (`../core/src/mixer.c`).
+- **esp-sr AEC live in the voice path** — the bare canceller `esp_aec.h`, ~7.6 ms/frame
+  (`../platform/esp32s3/echo_noise_espsr.c`).
+- Provisioning portal, group crypto derive, ESP-NOW radio port, I2S audio in/out, `esp_timer`
+  clock port.
+- Phone consumer-link bridge (classic ESP32 → I2S → S3), steady 16 kHz.
+
+Not validated — do not read these as done:
+
+- **AEC ERLE (~50 dB) is against simulated echo only** (`../tools/aec/echo_sim.c`); it has **never
+  been validated against real acoustic echo**. A speaker was wired and measured 2026-07-14 but
+  the AEC has not been re-measured against it, and the output stage's clipping is a known threat
+  to the number (`../docs/aec.md` → Honest limits).
+- **Phone-audio ducking is coded, not validated.**
+- **The two-node mesh is not currently runnable** — a bench S3 has a power-delivery fault, and
+  both FTDI adapters share serial `A5069RR4` (only one S3 enumerates on the Mac at a time).
+- Timesync / slots / self-heal pass in host simulation (`../host/mesh_sim.c`); they are not yet
+  wired into the on-device mesh task, which broadcasts beacons for peer presence only.
 
 ## Build (macOS)
 
@@ -27,37 +50,66 @@ export IDF_PATH="$HOME/esp/esp-idf"
 . "$IDF_PATH/export.sh"
 
 # build
-cd firmware/mesh-node
+cd mesh-node
 idf.py set-target esp32s3
 idf.py build
-# with a board attached:
-idf.py -p /dev/cu.usbmodem* flash monitor   # use the UART/COM USB-C port
 ```
 
-## What builds now vs. what's stubbed
+### Flashing
+
+The S3's **native USB is dead on both bench boards** — flashing goes through an **external FTDI
+adapter**, never `/dev/cu.usbmodem*`. Auto-reset works once the jumper GND returns are right.
+
+The device name varies per board/reconnect — detect it, never hardcode it (same method as
+`../tools/BRINGUP-CHECKLIST.md` → Enumerate):
+
+```sh
+ls /dev/cu.* > /tmp/before.txt
+# plug the FTDI in
+ls /dev/cu.* > /tmp/after.txt
+comm -13 /tmp/before.txt /tmp/after.txt   # new line = your adapter
+
+idf.py -p /dev/cu.usbserial-XXXXXXXX flash monitor
+```
+
+> Both bench FTDIs share the serial `A5069RR4`, so they enumerate to the same device name —
+> **only one S3 can be attached to the Mac at a time**. Flash board A, unplug it, then flash
+> board B.
+>
+> The board switches to USB power when a cable is plugged in, which starves a 5 V-pin feed. When
+> the board is externally powered, monitor over a **data-only cable**.
+
+## Ports and core modules
 
 | Piece | State |
 |---|---|
-| Portable core (framing, dedup, jitter, beacon, timesync, slotmap, election) | ✅ compiled into the image |
+| Portable core (framing, dedup, jitter, **mixer**, beacon, timesync, slotmap, election) | ✅ compiled into the image |
 | Clock port (`esp_timer`) | ✅ real |
 | **Provisioning portal (SoftAP + captive DNS + HTTP + NVS)** | ✅ real — `main/provisioning.c`, `main/portal.html` |
-| Group crypto (PSA PBKDF2 + AES-CCM) | ✅ compiled in — needs `MBEDTLS_PSA_CRYPTO_CONFIG` (`config/omi_mbedtls_config.h`) |
-| Opus codec (`78/esp-opus`) | ✅ compiled in |
-| Radio port (ESP-NOW) | ⚠️ first-attempt, **unverified** — `radio_espnow.c` |
-| Audio port (I2S) | ⚠️ first-attempt, **unverified** — `audio_i2s.c` (INMP441 24-bit caveat noted inline) |
-| Echo/noise port (esp-sr AFE) | passthrough — real AFE deferred to the board (see `echo_noise_espsr.c`) |
+| Group crypto (PSA PBKDF2 + AES-CCM) | ✅ real — needs `MBEDTLS_PSA_CRYPTO_CONFIG` (`config/omi_mbedtls_config.h`) |
+| Opus codec (`78/esp-opus`) | ✅ real — in the voice path |
+| Radio port (ESP-NOW) | ✅ validated — `radio_espnow.c` |
+| Audio port (I2S) | ✅ validated — `audio_i2s.c` (INMP441 24-bit caveat noted inline) |
+| Echo/noise port (esp-sr **bare AEC**, `esp_aec.h`) | ✅ real, live in the voice path — `echo_noise_espsr.c` |
 
-> ⚠️ "First-attempt, unverified" = written to compile cleanly, but never run on silicon.
-> Expect these to need adjustment on the board (that is where they get verified).
+> The shipping canceller is the **bare AEC** (`aec_create`/`aec_process`) — echo cancellation
+> only, **no AGC and no noise suppression**. The AFE-wrapped `esp_afe_aec.h` crashed on create
+> and was rejected; the full AFE (which would add WebRTC NS) needs feed and fetch on separate
+> tasks and is not in the real-time path. See `../docs/aec.md` → esp-sr integration.
 
 `app_main` boots, initializes NVS, and if no binding phrase is stored it launches the
-provisioning portal; once configured it reads the clock port, confirms a core module links,
-and starts the audio (core 1) + mesh (core 0) tasks as placeholders.
+provisioning portal. Once configured it runs (see `main/app_main.c`):
+
+- **TX (core 1):** I2S capture → AEC → Opus encode → AES-CCM seal → voice frame → ESP-NOW broadcast.
+- **RX (core 1):** ESP-NOW receive → frame decode → AES-CCM open → dedup → mixer (per-talker
+  jitter buffer + decoder); playout ticks the mixer → decode/PLC + sum → I2S. The played frame
+  becomes the next frame's AEC reference.
+- **Mesh (core 0):** beacon broadcast for peer presence.
 
 ## Provisioning (binding phrase)
 
 On a fresh (unconfigured) node the firmware brings up an **open SoftAP** and a captive portal
-to set the binding phrase (see `firmware/security.md` → Provisioning). Hardware test:
+to set the binding phrase (see `../security.md` → Provisioning). Hardware test:
 
 1. Flash + boot an unconfigured node.
 2. Join the Wi-Fi network **`OpenMeshIntercom-XXXX`** from a phone.
@@ -69,27 +121,22 @@ to set the binding phrase (see `firmware/security.md` → Provisioning). Hardwar
 > re-enters provisioning deliberately. Either way, an unconfigured node never assumes a
 > default phrase — it serves the portal.
 
-## First-flash test plan (tomorrow)
+## Bring-up record
 
-`app_main` boots into two observable smoke tests once configured:
-- **mesh_task** broadcasts an `omi_beacon` every second and logs any beacon heard from a peer.
-- **audio_task** does a mic → speaker loopback (I2S capture → playback).
-
-Order of bring-up (each step verifies one unverified backend):
-
-1. **Flash + boot** one board (UART/COM USB-C port). Expect the boot logs + the SoftAP
-   `OpenMeshIntercom-XXXX`. → confirms toolchain→board + provisioning.
-2. **Provision** via the portal (any phrase); it reboots configured. Do the same on board 2
-   with the **same phrase**. → confirms NVS + crypto derive (`group derived: uid=...` in logs).
-3. **Radio:** with both boards powered (antennas attached!), watch for `heard peer uid=...`
-   in each log. → confirms `radio_espnow.c` + the U.FL antenna.
+1. **Flash + boot** — confirmed toolchain → board + provisioning (SoftAP `OpenMeshIntercom-XXXX`).
+2. **Provision** both boards with the **same phrase** → NVS + crypto derive
+   (`group derived: uid=...` in logs). Only one S3 can be attached at a time (shared FTDI
+   serial), so provision one, unplug, then the other.
+3. **Radio** — `heard peer uid=...` in each log; confirms `radio_espnow.c` + the U.FL dipole.
 4. **Audio input** — **verified 2026-07-12** with both INMP441 mics via
    `../tools/smoke-tests/mic-check` (live level meter, no amp/speaker needed). The validated
    capture pipeline (32-bit read → DC-block → gain → clamp) is in `../platform/esp32s3/audio_i2s.c`;
    tune `OMI_I2S_SLOT` (dead-silent ⇒ `I2S_STD_SLOT_RIGHT`) and `OMI_MIC_GAIN` (smaller = louder).
-   **Output (amp → speaker) still UNVERIFIED** — needs the MAX98357A + speaker on the bench.
+5. **Voice** — full-duplex Opus over ESP-NOW with the mixer and AEC live, ~48 fps.
 
-## After the smoke tests
-Wire Opus + the mesh coordination (timesync/slots/self-heal) into the tasks over the verified
-radio/audio; then the real esp-sr AFE for full-duplex AEC; then the long-press PTT provisioning
-trigger. Half-duplex PTT (seq #1) works without AEC.
+## Next
+
+- Real acoustic sign-off for the AEC (speaker in a representative shell) — the open gate.
+- Wire timesync / slots / self-heal (passing in `../host/mesh_sim.c`) into the mesh task.
+- Move the AEC to core 0 for multi-talker headroom (`../docs/aec.md` → Honest limits).
+- Long-press PTT as the provisioning trigger, replacing the auto-portal bring-up trigger.
