@@ -106,6 +106,15 @@ synthesized noise; real helmet noise (louder, different spectrum) is the true te
 
 # Real-time integration (2026-07-13)
 
+> **Backend selection and failure behaviour (2026-07-14).** The canceller is a selectable
+> backend: `-DOMI_AEC=espsr` (default) links esp-sr; `-DOMI_AEC=none` links no canceller at all
+> — a declared configuration for PTT/half-duplex or physically separated transducers, not a
+> fallback (see [`../mesh-node/README.md`](../mesh-node/README.md) → Echo/noise backend).
+> **If esp-sr's AEC fails to initialise, `app_main` gates voice TX** instead of transmitting
+> un-cancelled mic audio: passing it through would put feedback in the rider's ears, and the
+> `ESP_LOGE` that used to be the only signal is invisible inside a helmet. RX still plays. The
+> port reports (`omi_esp32s3_echo_noise_espsr_ok()`); the application decides.
+
 `echo_noise_espsr.c` is now the **real bare AEC** in the voice path (was passthrough). The core
 calls `process(mic, ref, 320)` per 20 ms frame; esp-sr works in 256-sample chunks, so a small
 ring buffer rate-matches 320→256→320 (≈ one frame of latency, first frame primes to silence).

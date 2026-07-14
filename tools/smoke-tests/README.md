@@ -66,14 +66,14 @@ idf.py set-target esp32
 idf.py build flash monitor
 ```
 
-After boot it becomes discoverable as **`OMI-CONSUMER-TEST`**. On your phone: pair to it,
+After boot it becomes discoverable as **`Voxroam-Consumer-Test`**. On your phone: pair to it,
 then play any audio. Watch for:
 
 ```
 [PASS] BT controller enabled (Classic BR/EDR)
 [PASS] Bluedroid stack enabled
 [PASS] A2DP sink initialized
-[INFO] discoverable as "OMI-CONSUMER-TEST" ...
+[INFO] discoverable as "Voxroam-Consumer-Test" ...
 [PASS] A2DP connected
 [PASS] A2DP stream: audio data flowing from phone (end-to-end BT-Classic OK)
 ```

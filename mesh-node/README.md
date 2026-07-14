@@ -55,6 +55,28 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
+### Echo/noise backend — `-DOMI_AEC`
+
+```sh
+idf.py -DOMI_AEC=espsr build   # default — Espressif esp-sr bare AEC
+idf.py -DOMI_AEC=none  build   # no canceller linked at all
+```
+
+Two things ride on this, so it is an explicit choice with a stated default and no guessing —
+an unrecognised value is a hard CMake error, not a fallback:
+
+| | `espsr` (default) | `none` |
+|---|---|---|
+| **Feedback** | canceller runs; if init fails, **voice TX is gated** rather than sending un-cancelled mic audio | **nothing cancels.** Full-duplex open-mic with speaker + mic in one shell **will feed back** |
+| **Correct for** | the default helmet build | PTT/half-duplex, or physically separated mic and speaker (car install, open-face + earbuds) |
+| **Licensing** | links `esp-sr`, whose "ESPRESSIF MIT License" is field-of-use limited and GPLv3-incompatible → relies on [`../LICENSE-EXCEPTION.txt`](../LICENSE-EXCEPTION.txt) | links **no** `esp-sr` → needs no exception |
+
+`none` is a *declared configuration*, not a degraded mode. The split is structural: the esp-sr
+backend is its own component (`../platform/esp32s3_espsr`), so `none` never adds that directory
+and never resolves the dependency. Verified 2026-07-14 by building both — `espsr` image carries
+4 esp-sr `aec_*` symbols, `none` carries **0** and `espressif__esp-sr` is absent from its
+component list (56 KB smaller).
+
 ### Flashing
 
 The S3's **native USB is dead on both bench boards** — flashing goes through an **external FTDI
@@ -112,7 +134,7 @@ On a fresh (unconfigured) node the firmware brings up an **open SoftAP** and a c
 to set the binding phrase (see `../security.md` → Provisioning). Hardware test:
 
 1. Flash + boot an unconfigured node.
-2. Join the Wi-Fi network **`OpenMeshIntercom-XXXX`** from a phone.
+2. Join the Wi-Fi network **`Voxroam-XXXX`** from a phone.
 3. The captive page pops (or open `http://192.168.4.1`), enter the phrase, submit.
 4. The phrase is stored to NVS and the node reboots **configured**.
 
@@ -123,7 +145,7 @@ to set the binding phrase (see `../security.md` → Provisioning). Hardware test
 
 ## Bring-up record
 
-1. **Flash + boot** — confirmed toolchain → board + provisioning (SoftAP `OpenMeshIntercom-XXXX`).
+1. **Flash + boot** — confirmed toolchain → board + provisioning (SoftAP `Voxroam-XXXX`).
 2. **Provision** both boards with the **same phrase** → NVS + crypto derive
    (`group derived: uid=...` in logs). Only one S3 can be attached at a time (shared FTDI
    serial), so provision one, unplug, then the other.

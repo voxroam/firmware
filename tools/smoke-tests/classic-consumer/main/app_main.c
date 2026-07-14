@@ -1,7 +1,7 @@
 // classic-consumer smoke test — verifies the ESP32 (classic) Bluetooth-Classic radio and the
 // A2DP sink path that will carry the rider's own phone audio into their node.
 //   1. BT controller + Bluedroid come up in Classic (BR/EDR) mode
-//   2. A2DP sink initializes and the node is discoverable as "OMI-CONSUMER-TEST"
+//   2. A2DP sink initializes and the node is discoverable as "Voxroam-Consumer-Test"
 //   3. BT-Classic inquiry runs (radio TX/RX proof)
 //   4. Once a phone connects and plays audio, incoming PCM bytes are counted -> end-to-end proof
 //
@@ -23,7 +23,7 @@
 #include "esp_a2dp_api.h"
 #include "esp_avrc_api.h"
 
-#define DEV_NAME "OMI-CONSUMER-TEST"
+#define DEV_NAME "Voxroam-Consumer-Test"
 
 static volatile uint32_t g_pcm_bytes = 0;
 static volatile bool     g_connected = false;

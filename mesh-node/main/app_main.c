@@ -4,14 +4,18 @@
  * Full-duplex voice over the mesh, wiring the platform ports to the portable core pipeline
  * validated on host (host/pipeline_demo.c):
  *
- *   TX (core 1): I2S capture -> AEC(passthrough) -> Opus encode -> AES-CCM seal -> voice frame
+ *   TX (core 1): I2S capture -> AEC -> Opus encode -> AES-CCM seal -> voice frame
  *                -> ESP-NOW broadcast
  *   RX (core 1): ESP-NOW receive -> frame decode -> AES-CCM open -> dedup -> mixer (per-talker
  *                jitter buffer + decoder); playout ticks the mixer -> decode/PLC + sum -> I2S
  *   Mesh (core 0): beacon broadcast (peer presence; timesync/slots/self-heal wired later)
  *
- * Open-mic (no PTT) — correct until a speaker is wired and the echo loop appears; then esp-sr
- * AEC (currently a passthrough stub) replaces the stub to keep full-duplex from howling.
+ * Open-mic (no PTT), so the echo loop is open and the AEC is load-bearing: the echo/noise port
+ * is the real esp-sr canceller by default (-DOMI_AEC=espsr). If it fails to init, TX is GATED
+ * rather than passing un-cancelled mic audio — feedback in the rider's ears is worse than a
+ * silent transmitter, and a serial log is invisible inside a helmet. -DOMI_AEC=none selects no
+ * canceller at all: a declared choice for PTT/half-duplex or separated transducers, not a
+ * fallback. See mesh-node/CMakeLists.txt and ../../LICENSE-EXCEPTION.txt.
  * Many-to-many: the mixer keeps one jitter buffer + one Opus decoder per remote originator
  * (up to OMI_MIXER_MAX_TALKERS) and sums them each playout tick — the real 2-8 node path.
  */

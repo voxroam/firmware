@@ -88,7 +88,7 @@ works once the jumper GND returns are right; if download mode still can't be ent
 
 **Classic pass criteria** (serial):
 - [ ] `BT controller enabled` → `Bluedroid enabled` → `A2DP sink initialized`
-- [ ] discoverable as `OMI-CONSUMER-TEST`
+- [ ] discoverable as `Voxroam-Consumer-Test`
 - [ ] pair phone + play audio → `[PASS] A2DP stream: audio data flowing`
 
 ## 5 — Record & move on
