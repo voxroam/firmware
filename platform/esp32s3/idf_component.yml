@@ -1,5 +1,11 @@
 # Managed dependencies for the ESP32-S3 platform port.
-# esp-sr provides the AFE (AEC + noise suppression + AGC) used by echo_noise_espsr.c.
+# esp-sr provides the bare acoustic echo canceller (esp_aec.h) used by echo_noise_espsr.c.
+# AEC only -- no noise suppression, no AGC. The AFE wrapper (esp_afe_aec.h) was tried and
+# rejected: it asserts on a zero-size queue item at init (see docs/aec.md).
+# LICENSING: esp-sr is under the "ESPRESSIF MIT License", which is field-of-use limited to
+# Espressif products and therefore GPLv3-incompatible. Linking it relies on the section 7
+# additional permission in ../../LICENSE-EXCEPTION.txt. It is declared HERE and deliberately
+# NOT in core/ -- the portable core must stay free of it.
 # Version left open so the component manager resolves the newest ESP-IDF-5.4-compatible build.
 dependencies:
   espressif/esp-sr: "*"

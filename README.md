@@ -398,7 +398,7 @@ layer is the genuine gap.** The audio/radio primitives are commodity — adopt, 
 | Project | License | Role for us |
 |---|---|---|
 | [atomic14/esp32-walkie-talkie](https://github.com/atomic14/esp32-walkie-talkie) | MIT | ESP-NOW transport + I2S capture/playback scaffold — phase-1 base |
-| [pschatzmann/arduino-audio-tools](https://github.com/pschatzmann/arduino-audio-tools) + [arduino-libopus](https://github.com/pschatzmann/arduino-libopus) | GPL-3.0 / BSD (libopus) | Opus-over-ESP-NOW audio pipeline, off-the-shelf |
+| [pschatzmann/arduino-audio-tools](https://github.com/pschatzmann/arduino-audio-tools) + [arduino-libopus](https://github.com/pschatzmann/arduino-libopus) | GPL-3.0 / BSD (libopus) | Opus-over-ESP-NOW pipeline — **evaluated, not adopted**; we link `esp-opus` (libopus) directly |
 | [tanakamasayuki/PCMFlow722](https://github.com/tanakamasayuki/PCMFlowG722) | MIT | proven compressed voice over ESP-NOW (G.722, 20 ms frames) — framing ref / lighter-CPU option |
 | [sh123/esp32_opus_arduino](https://github.com/sh123/esp32_opus_arduino), [drowe67/codec2](https://github.com/drowe67/codec2) | GPL-3.0 / LGPL-2.1 | Opus & Codec2 ESP32 builds |
 | [QMESH](https://hackaday.com/2021/06/06/qmesh-lora-mesh-networked-voice-communications/) | — | only TDMA/synchronized-flooding voice-mesh prior art (LoRa) — MAC design lessons |
@@ -417,14 +417,60 @@ with G.722/Codec2 as lighter fallbacks.
 **Collaboration over competition:** sh123 (ESP32 Codec2/Opus), Phil Schatzmann (audio-tools
 / Opus-over-ESP-NOW), Meshtastic audio + QMESH author (mesh-voice protocol lessons).
 
-**Licensing note (verified).** Firmware is GPLv3, and every reuse candidate composes with it:
-atomic14 and PCMFlow722 are MIT, libopus is BSD, codec2 is LGPL-2.1 (linkable), and
-`arduino-audio-tools` + sh123 are GPL-3.0 (same license). `arduino-audio-tools` being
-GPL-3.0-only in fact *pins* the firmware to GPLv3. GPLv3's anti-tivoization + patent grant
-are desirable for open hardware (users can flash modified firmware on vendor boards). The
-only path to a permissive firmware license would be dropping `arduino-audio-tools` for a
-direct libopus (BSD) integration — not planned. Re-verify a dependency's license before
-vendoring it.
+**Licensing note.** *Corrected 2026-07-14. This note previously claimed `arduino-audio-tools`
+was a GPL-3.0-only dependency that "pins the firmware to GPLv3", and that going permissive
+would require replacing it with a direct libopus integration. Both were wrong: no such
+dependency was ever adopted, and the direct libopus integration it described as hypothetical
+is what actually shipped. The note was labelled "verified" and had not been.*
+
+**What is actually linked** (resolved from `mesh-node/main/idf_component.yml`):
+
+| Component | License | GPLv3-compatible? |
+|---|---|---|
+| `esp-opus` (upstream libopus) | BSD-3-Clause | yes |
+| `esp-dsp` | Apache-2.0 | yes |
+| `cJSON` | MIT | yes |
+| `dl_fft` | MIT | yes |
+| **`esp-sr`** (AEC) | **"ESPRESSIF MIT License"** | **no — see below** |
+
+None of the reuse candidates in the table above were vendored. **No GPL-licensed dependency
+is linked**, so GPLv3 is a deliberate choice, not a consequence: copyleft keeps forks open
+against the closed-silo incumbents this project exists to counter, and GPLv3's anti-tivoization
+(section 6, User Products) enforces the repairability the project sells — a vendor shipping
+this firmware must let users reflash it. Interoperability comes from the spec being open
+(docs are CC-BY-SA); anyone may implement the protocol clean-room without touching this code.
+
+**The one conflict: `esp-sr`.** Despite the name, the "ESPRESSIF MIT License" is not MIT — it
+grants permission only *"for use on all ESPRESSIF SYSTEMS products"*. That field-of-use limit
+is the kind of further restriction GPLv3 section 10 forbids imposing on a recipient. A
+**section 7 additional permission** resolves it — see [`LICENSE-EXCEPTION.txt`](LICENSE-EXCEPTION.txt).
+
+**It is scoped to one port, not to the firmware.** `esp-sr` is declared in
+`platform/esp32s3/idf_component.yml`, **not** in `core/idf_component.yml` — the portable core
+depends on esp-opus (BSD) alone and needs no exception. Echo cancellation is a *port* with more
+than one implementation, and you are not obliged to use ours:
+
+1. **Supply your own AEC** behind the echo/noise port (`core/include/omi/ports.h`). No `esp-sr`,
+   no exception.
+2. **Use a hardware audio-codec/AEC device** with a thin backend over it — the project's stated
+   endgame, which removes the least-portable port and this exception with it.
+3. **Run without AEC.** A real option, not a degraded one, wherever the echo path is weak or
+   absent: push-to-talk / half-duplex never opens the loop, and physically separated mic and
+   speaker (a car install, an open-face helmet with earbuds) may not need cancellation at all.
+   AEC is mandatory for the **default** configuration — full-duplex open-mic, speaker and mic in
+   one helmet shell — not for every configuration.
+
+**Honest status:** the port makes 1–3 possible; the build does not yet expose them.
+`platform/esp32s3` pulls `esp-sr` unconditionally and there is no selectable null backend
+on-target, so an S3 build links it today and relies on the permission.
+
+**Re-verify a dependency's license before vendoring it** — and check the one you already have.
+The false claim above was load-bearing: by asserting a dependency forced the license, it meant
+nobody ever examined the dependency that actually conflicts with it.
+
+**Re-verify a dependency's license before vendoring it** — and check the one you already have.
+The false claim above was load-bearing: by asserting a dependency forced the license, it meant
+nobody ever examined the dependency that actually conflicts with it.
 
 ---
 
@@ -468,10 +514,12 @@ honestly rather than hiding them behind optimistic specs.
 
 ## Roadmap
 
-1. **Point-to-point** — two nodes, one bidirectional voice link. Adopt
-   atomic14/esp32-walkie-talkie (ESP-NOW + I2S) and pschatzmann/arduino-audio-tools (Opus)
-   as the base; prove codec + AEC + latency before any mesh complexity.
+1. **Point-to-point** — ~~two nodes, one bidirectional voice link~~ **done.** Built on a
+   vendor-SDK-free core with `esp-opus` (libopus) linked directly — neither
+   atomic14/esp32-walkie-talkie nor arduino-audio-tools was adopted as the base, contrary to
+   the plan this line used to describe.
 2. **2–8 mesh** — TDMA slots + sync beacon + binding-phrase grouping; hop-limited relay.
+   **Relay/self-heal is unbuilt** (needs 4+ boards); two-node voice is validated.
 3. **Consumer link** — Bluetooth A2DP/HFP sink + GPIO priority ducking.
 4. **Tooling** — WebSerial flasher + configurator (set binding phrase in a browser, no
    toolchain), following the ExpressLRS adoption model.
@@ -501,8 +549,10 @@ docs/
 
 ## License
 
-- **Firmware** (all code): **GPL-3.0-only** — see [`LICENSE`](LICENSE). The `arduino-audio-tools`
-  dependency is GPL-3.0-only, which pins the firmware to GPLv3; every other reuse candidate
-  composes with it (atomic14 & PCMFlow722 MIT, libopus BSD, codec2 LGPL-2.1).
+- **Firmware** (all code): **GPL-3.0-only** — see [`LICENSE`](LICENSE), plus a section 7
+  additional permission for the `esp-sr` echo/noise backend in
+  [`LICENSE-EXCEPTION.txt`](LICENSE-EXCEPTION.txt). GPLv3 is a **deliberate choice, not a
+  dependency's consequence** — no GPL-licensed dependency is linked. Rationale and the full
+  resolved dependency set: [Prior art & reuse](#prior-art--reuse) → Licensing note.
 - **Documentation** (`docs/`, `*.md`): **CC-BY-SA-4.0** — see [`LICENSE-docs.txt`](LICENSE-docs.txt).
 - The project **name is trademarked** — a quality signal, not a restriction on the code.

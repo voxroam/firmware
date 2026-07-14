@@ -1,0 +1,99 @@
+Voxroam firmware — additional permission under GNU GPL version 3, section 7
+
+The Voxroam firmware is licensed under the GNU General Public License, version 3
+(see LICENSE). The following additional permission is granted under section 7 of
+that license.
+
+You only need this permission if you build with the Espressif "esp-sr" echo/noise
+backend. Read "Scope" below first — most builds do not need it, and the portable
+core never does.
+
+
+THE PERMISSION
+--------------
+
+If you modify this Program, or any covered work, by linking or combining it with
+the Espressif "esp-sr" component (https://github.com/espressif/esp-sr), or with a
+modified version of that component, the licensors of this Program grant you
+additional permission to convey the resulting work.
+
+Corresponding Source for a non-source form of such a combination need not include
+the source code of esp-sr. Espressif distributes esp-sr's signal-processing
+libraries in precompiled form only; there is no source to convey.
+
+This permission is granted unconditionally and irrevocably for the versions of
+this Program that carry it.
+
+
+SCOPE — WHAT ACTUALLY DEPENDS ON esp-sr
+---------------------------------------
+
+esp-sr is one backend behind the echo/noise port, not a dependency of this Program
+as a whole. It is declared in platform/esp32s3/idf_component.yml. It is NOT declared
+in core/idf_component.yml.
+
+    core/            protocol + audio policy. Depends on esp-opus (BSD-3-Clause)
+                     only. Vendor-SDK-free. Contains no esp-sr and needs no
+                     exception.
+
+    platform/esp32s3 the ESP32-S3 port. Its echo/noise backend
+                     (echo_noise_espsr.c) links esp-sr. This is the only place the
+                     conflict arises, and the only thing this exception is for.
+
+Echo cancellation is a port with more than one implementation, and downstream is not
+obliged to use ours:
+
+  1. Supply your own AEC behind the echo/noise port. The port interface is in
+     core/include/omi/ports.h. No esp-sr, no exception needed.
+
+  2. Use a hardware audio-codec/AEC device and a thin port backend over it. This is
+     the project's stated endgame — it removes the least-portable port, and this
+     exception with it.
+
+  3. Run without AEC. This is a real option, not a degraded one, wherever the echo
+     path is weak or absent: push-to-talk / half-duplex never opens the loop, and
+     physically separated microphone and speaker (a car install, an open-face helmet
+     with earbuds) may not need cancellation at all. AEC is mandatory for the
+     default configuration — full-duplex open-mic with speaker and microphone in one
+     helmet shell — not for every configuration.
+
+Honest status: the port makes 1-3 possible; the build does not yet expose them.
+platform/esp32s3 currently pulls esp-sr unconditionally, and there is no null/
+passthrough backend selectable on-target. Until that switch exists, an ESP32-S3
+build links esp-sr and relies on this permission.
+
+
+WHY IT EXISTS
+-------------
+
+esp-sr is distributed under the "ESPRESSIF MIT License". Despite the name, this is
+not the MIT license. It grants permission only
+
+    "for use on all ESPRESSIF SYSTEMS products"
+
+That is a field-of-use limitation. GNU GPL version 3 section 10 forbids imposing
+further restrictions on the rights it grants to a recipient, so without this
+additional permission, conveying a binary that combines this firmware with esp-sr
+would hand the recipient two sets of terms that cannot both be satisfied.
+
+This permission covers esp-sr and nothing else. It does not alter the license of
+esp-sr itself — Espressif's terms continue to govern esp-sr. No other dependency
+needs an exception; the rest of the resolved set is already GPLv3-compatible:
+
+    esp-opus   BSD-3-Clause (upstream libopus)
+    esp-dsp    Apache-2.0
+    cJSON      MIT
+    dl_fft     MIT
+
+
+A NOTE ON ITS BASIS
+-------------------
+
+The permission above is a grant, and stands on its own. The reasoning for why it is
+needed — that a field-of-use limitation is a "further restriction" within the
+meaning of GPLv3 section 10 — is this project's good-faith reading, not a lawyer's.
+There is a contrary argument that Espressif's wording defines the scope of its grant
+rather than restricting a downstream recipient. The exception is published because it
+costs nothing and removes the question either way.
+
+If you intend to distribute binaries built from this firmware, take your own advice.
