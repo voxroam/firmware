@@ -16,23 +16,51 @@ Validated on hardware:
   See `../docs/aec.md` → The missing term.
 - **Multi-talker mixer** — one jitter buffer + one Opus decoder per remote originator, summed
   per playout tick (`../core/src/mixer.c`).
-- **esp-sr AEC live in the voice path** — the bare canceller `esp_aec.h`, ~7.6 ms/frame
-  (`../platform/esp32s3/echo_noise_espsr.c`).
+- **esp-sr AEC runs live** on **core 0** (`aec_task`), ~7.6 ms/frame inline → **20 µs** on the
+  audio core. *Runs* is not *works* — see Broken, below.
+- **8-node CPU load** — 7 decoded talkers at 50.0 fps, `con<1%` (`-DSYNTH_LOAD=1`, `../docs/aec.md`
+  → 8 nodes — MEASURED).
+- **Reconnect across a peer reboot** — the peer restarts alone, voice returns by itself.
+- **Per-boot session id** in the voice frame — also closes an AES-CCM nonce reuse across reboots.
 - Provisioning portal, group crypto derive, ESP-NOW radio port, I2S audio in/out, `esp_timer`
   clock port.
 - Phone consumer-link bridge (classic ESP32 → I2S → S3), steady 16 kHz.
 
-Not validated — do not read these as done:
+Works, but rough — usable, not finished:
 
-- **AEC ERLE (~50 dB) is against simulated echo only** (`../tools/aec/echo_sim.c`); it has **never
-  been validated against real acoustic echo**. A speaker was wired and measured 2026-07-14 but
-  the AEC has not been re-measured against it, and the output stage's clipping is a known threat
-  to the number (`../docs/aec.md` → Honest limits).
-- **Phone-audio ducking is coded, not validated.**
-- **The two-node mesh is not currently runnable** — a bench S3 has a power-delivery fault, and
-  both FTDI adapters share serial `A5069RR4` (only one S3 enumerates on the Mac at a time).
+- **Phone-audio ducking.** Validated 2026-07-15 (ducks to 17% on speech, releases to 100% in
+  silence) after a real bug: the gate was `dn > 0` ("a packet arrived"), which in an **open-mic**
+  mesh is true forever, so the duck sat pinned at the floor whenever any peer was merely powered.
+  Now gated on measured voice energy (`voice_active()`).
+  **The release/return timing is ROUGH and needs much manual tuning.** Music swells back between
+  phrases: a full return needs ~600 ms of quiet (`VAD_HANG` ~300 ms + the ~300 ms release ramp),
+  so ordinary sentence gaps re-open it and it can pump. Tuning `VAD_HANG` / `DUCK_RELEASE` /
+  `VAD_ON_MS2` is **iterative subjective work** — many passes of listen-tweak-reflash with real
+  speech and real music. Nobody has done that yet; the current constants are first-fit values
+  derived from measured levels, not from listening.
+  Also: an energy gate ducks for **anything** loud — wind, a cough, a helmet knock. The correct
+  design carries a **source-side VAD in the frame** (and stops transmitting silence, saving
+  airtime). Wire-format change, unbuilt.
+- **Speaker output is quiet.** `OMI_LIM_CEIL` is −23.5 dBFS because the 5 V rail sags under the
+  amp; the ceiling is a workaround, not a target. Needs the ≥220 µF bulk cap, then re-tune
+  `OMI_LIM_CEIL`/`KNEE`/`OMI_SPK_GAIN_Q15`.
+- **+20 ms TX latency** from the AEC pipeline — the price of the 8-node CPU budget.
+
+Broken / not validated — do not read these as done:
+
+- **The AEC does not cancel real acoustic echo.** First real-echo test, 2026-07-15: with a mic in
+  front of a speaker, a talker hears themselves return via the far node. Every ~50 dB ERLE number
+  in this repo is against **simulated** echo (`../tools/aec/echo_sim.c`), which feeds the
+  reference **perfectly aligned** and so cannot catch this. Leading suspect: **reference/echo time
+  misalignment** — `ref` is the frame just written to I2S, but the playback DMA buffers it ~90 ms
+  before the speaker emits it, while esp-sr runs `filter_length=2` (tail of tens of ms), so the
+  echo lands outside the filter and nothing cancels. **Needs a dedicated debugging session:**
+  measure the true round-trip delay (click out, capture mic, count samples), then delay `ref` to
+  match or cut the DMA depth. Until then, **full-duplex open-mic in a shared shell will howl.**
 - Timesync / slots / self-heal pass in host simulation (`../host/mesh_sim.c`); they are not yet
   wired into the on-device mesh task, which broadcasts beacons for peer presence only.
+- **8 real boards** — the CPU load is proven; channel behaviour, relay and self-heal at that size
+  are not (needs 4+ boards, `../docs/tdma-jitter.md`).
 
 ## Build (macOS)
 
