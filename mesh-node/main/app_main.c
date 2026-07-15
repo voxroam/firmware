@@ -171,6 +171,50 @@ static void aec_task(void *arg)
                                   * content sags the rail before peak-clipping). Raising it needs a stiffer
                                   * 5V supply / bulk cap, not firmware. */
 
+/* ---- Voice-activity gate for ducking ----
+ * "A frame decoded this tick" (dn > 0) is NOT voice activity in an OPEN-MIC mesh, and using it
+ * as one was a real bug: peers transmit 50 fps unconditionally, silence included, so dn > 0 is
+ * true forever. Measured 2026-07-15 with phone audio + one peer powered: duck sat pinned at the
+ * 17% floor for 70 s straight, dec=40-51 throughout, and NEVER returned to 100%. Effect: phone
+ * audio was attenuated ~15 dB permanently whenever any node was switched on — plus audible
+ * pumping, as the few empty ticks per second started a 300 ms release that the next frame slammed
+ * shut. dn > 0 answers "did a packet arrive?"; ducking needs "is someone talking?". Those are the
+ * same question only in a PTT system, which this deliberately is not.
+ *
+ * So gate on decoded ENERGY. Thresholds are measured, not guessed (tools MESH_CAP captures of
+ * the mixer output, which at this point in the loop is voice-only — phone audio is mixed in
+ * after): remote room ambient ~200 RMS (~-44 dBFS), real speech ~2600-7400 RMS (~-22..-13 dBFS).
+ * A wide gap; ~800 RMS (~-32 dBFS) sits clear of both.
+ *
+ * HONEST LIMIT: an energy gate ducks for anything loud — wind, a cough, a helmet knock. The
+ * correct design signals voice activity at the SOURCE (the talker's own VAD, carried in the
+ * frame), which also stops transmitting silence and saves airtime. That is a wire-format change
+ * and is not built; see firmware/README.md. */
+#define VAD_ON_MS2   (800L * 800L)   /* mean-square on-threshold  (~-32 dBFS) */
+#define VAD_OFF_MS2  (500L * 500L)   /* off-threshold: hysteresis, so it cannot chatter */
+#define VAD_HANG     15              /* ~300 ms: hold through inter-word gaps, not just syllables */
+
+/* True while remote speech is present. Mean-square, so no sqrt in the real-time path. */
+static bool voice_active(const int16_t *pcm, int n)
+{
+    static bool on;
+    static int  hang;
+    int64_t acc = 0;
+    for (int i = 0; i < n; i++) {
+        acc += (int32_t)pcm[i] * (int32_t)pcm[i];
+    }
+    int64_t ms = acc / n;
+    if (ms > VAD_ON_MS2) {
+        on = true;
+        hang = VAD_HANG;
+    } else if (on && ms < VAD_OFF_MS2) {
+        if (--hang <= 0) {
+            on = false;
+        }
+    }
+    return on;
+}
+
 /* Bridge activity, sampled by the 1 Hz stats: frames with PRIO asserted, and real (non-padded)
  * samples pulled from I2S1 — the direct "phone audio is reaching the S3" signal. */
 static uint32_t g_br_frames;
@@ -477,7 +521,10 @@ static void audio_task(void *arg)
             int64_t m0 = esp_timer_get_time();
             omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
             int64_t mdt = esp_timer_get_time() - m0;
-            mix_phone_bridge(out, dn > 0);   /* Stage-B: fold in phone audio (ducked), before AEC ref */
+            /* Stage-B: fold in phone audio (ducked), before the AEC ref copy. Gate on measured
+             * voice ENERGY, not on dn>0 — see voice_active(): open-mic peers stream continuously,
+             * so dn>0 never releases the duck. */
+            mix_phone_bridge(out, voice_active(out, OMI_FRAME_SAMPLES));
 #ifdef MESH_CAP
             /* Deterministic trigger: capture starts 5 s after boot, full stop. Energy triggers
              * (single-frame, then 100 ms sustained) both false-fired on ambient through the
