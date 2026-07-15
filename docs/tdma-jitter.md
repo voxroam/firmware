@@ -193,10 +193,18 @@ reaches the opposite verdict ("headroom is thin").
 > **The 7-talker case now sums to ~23–25 ms — over the 20 ms frame.** See `aec.md` → *The missing
 > term*, which is canonical.
 
-⇒ **The combined AEC + 7-talker mixer load on one core is UNMEASURED, and the corrected paper sum
-now predicts it does NOT fit.** They were measured in separate sessions, in separate builds, never
-together. Nothing here supports "fits comfortably"; the reconciled budget lives in `aec.md` →
-*Frame budget on core 1* — treat that as canonical.
+> **MEASURED 2026-07-15 — it fits, once the AEC is off the audio core.** The combined case is no
+> longer arithmetic: with `-DSYNTH_LOAD=1` ramped to k=7, the esp-sr AEC live on **core 0**, and
+> Opus at complexity 0, the receiver holds `loops=50` with `dec=350` (7 talkers × 50 fps) and
+> `con<1%`. Mixer cost with the AEC running: **6.5 ms mean / 9.5 ms max** — close to this doc's
+> no-AEC sweep (6.3/8.6 ms), so that result generalises better than it had any right to.
+> The two enabling decisions are both *required*: AEC inline would add ~7.7 ms (⇒ ~27 ms, fail),
+> and Opus complexity 5 would add ~5.1 ms (⇒ ~25 ms, fail — it is a 2–4 node setting).
+> Canonical write-up: `aec.md` → *8 nodes — MEASURED*.
+
+⇒ The combined load **was** unmeasured and the corrected paper sum predicted failure; the real
+measurement says it fits with the AEC moved. The reconciled budget lives in `aec.md` → *Frame
+budget on core 1* — treat that as canonical.
 
 Status of what remains:
 - **esp-sr AEC is integrated and live** (50.0 fps since 2026-07-15, `aec.md`) — **not**

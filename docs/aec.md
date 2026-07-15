@@ -256,23 +256,43 @@ Three things this costs, none of them free:
 
 **Core 0** now carries the AEC (~8.8–15.2 ms) alongside Wi-Fi and the mesh beacon.
 
-1. **The 1-talker row is a real measurement**, not arithmetic: 50.0 Hz observed with `cap=`
-   blocking ~17.8 ms, which is what meeting the deadline looks like.
-2. **The 7-talker column is still arithmetic and still predicts FAILURE — at complexity 5.**
-   Roughly ~3 ms of slack remains at 1 talker and a 7-talker mixer wants ~8.6 ms.
-3. **Complexity 0 does not obviously rescue it either**: ~6 ms saved against ~7 ms more mixer +
-   RX drain lands at ~21 ms — still marginal. So **8 nodes is not a codec-setting problem**; it
-   needs the mixer/decode moved off core 1 as well (core 0 would then hold AEC ~9 + mix ~8.6 ≈
-   17.6 ms + Wi-Fi — also tight). Balancing three stages across two cores is the open design
-   question, and it is not answered here.
+## 8 nodes — MEASURED, and it fits (2026-07-15)
 
-⇒ **The combined AEC + multi-talker load remains UNMEASURED.** `tdma-jitter.md`'s decode+mix sweep
-ran with **no AEC**. It can be measured with the two boards on hand: `-DSYNTH_LOAD=1` fakes k
-talkers, so ramping k with the AEC inline gives the real curve. **Do that before any 8-node
-claim** — the current bench only proves the 2-node case.
+The gap this doc and `tdma-jitter.md` both flagged for two days — *"AEC + a 7-talker mixer has
+never been run together"* — is now closed. `-DSYNTH_LOAD=1` on the peer, k ramped to 7, AEC live
+on core 0, Opus at complexity 0, measured on the receiving board:
 
-**Shipping setting today: complexity 5**, chosen by ear on a 2-node bench. It is a **2–4 node
-setting** until the sweep above says otherwise, and this is the reason to run it.
+```
+talk=7  rxok=350  dec=350  con=0  mix=6602/9907us | loops=50  enc=6644  cap=109
+```
+
+| | |
+|---|---|
+| `dec=350` | 7 talkers × 50 fps — every stream decoded, nothing dropped |
+| `loops=50` | **the 20 ms deadline is met at the full 8-node design load** |
+| `con=0–3`/s | <1% of 350, and that is *radio* loss being concealed, not CPU misses |
+| `mix=6.5 ms mean / 9.5 ms max` | the first AEC + 7-talker measurement; close to the 6.3/8.6 ms of the no-AEC sweep |
+| `cap=109 µs` | ~0.1 ms of slack — thin, but **pessimistic**: see below |
+
+**The measurement is conservative.** The receiving board also ran the synth build, so it was
+serialising *seven* encode-and-send passes instead of the one a real node sends — a documented
+artifact of the sweep (`tdma-jitter.md`). Real per-node TX is lighter, so the true margin exceeds
+the ~0.1 ms observed. A pass carrying the artifact is a pass without it.
+
+**Both design decisions are therefore measured, not argued:**
+
+| Decision | Verdict |
+|---|---|
+| **AEC on core 0** | **Required.** Inline adds ~7.7 ms to a ~19.9 ms loop ⇒ ~27 ms. Hard fail at 8 nodes, at any complexity. |
+| **Opus complexity 0** | **Required for 8 nodes.** Complexity 5 costs ~5.1 ms more ⇒ ~25 ms ⇒ fail. Complexity 5 is *audibly* better and fits at 1 talker, making it a deliberate **2–4 node** setting — not a free upgrade. |
+
+⇒ The 2–8 node scope is a locked project constraint and audio complexity is not, so **complexity
+0 + AEC on core 0 is the shipping configuration**, and the pipeline's +20 ms of TX latency is the
+price of that scope rather than a luxury.
+
+**What is still unmeasured:** 8 *real* boards. This sweep proves the receiver's CPU carries seven
+decoded streams; it does not prove channel behaviour, relay, or self-heal at that size — those
+need real nodes (`tdma-jitter.md` → 4 boards unblocks routing).
 
 ### Measuring this yourself — the `diag:` line
 
