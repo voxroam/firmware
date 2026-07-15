@@ -213,26 +213,66 @@ bytes at 115200 blocks the *calling task* ~26 ms, longer than a whole frame — 
 printed **from the audio task**. Worth ~1.3 frames/s at 1 Hz. The interval is now **5 s and that
 is load-bearing, not cosmetic**; the real fix is to snapshot the counters and print from core 0.
 
+### The AEC moved to core 0 (2026-07-15) — and that is what pays for complexity 5
+
+The scaling fix this doc had prescribed for two days is now built. `aec_task` runs the canceller
+on **core 0**, fed by a depth-2 queue; the audio task hands off frame N and encodes the cleaned
+frame N-1. Measured on core 1:
+
+| | AEC inline (core 1) | AEC on core 0 |
+|---|---:|---:|
+| AEC cost **on the audio core** | ~7,700 µs | **20 µs** (`hand_us` — the queue handoff) |
+| `cap=` (slack: loop waiting on the mic) | 17,400 µs | **22,200 µs** |
+| loop rate | 50 Hz | 50 Hz |
+
+Spending that headroom on quality: **Opus complexity 0 → 5** (`enc` ~5.6 → ~11.8 ms) and the loop
+**stays at 50 Hz** with `cap=17,835 µs` of slack. Complexity 5 is **audibly better** (confirmed by
+ear, A/B across two boards differing only in encoder complexity). Complexity 5 was not affordable
+before this move; it is now.
+
+Three things this costs, none of them free:
+
+1. **+20 ms TX latency.** The pipeline is what buys the parallelism — blocking on the result
+   would leave core 1 idle for exactly as long as core 0 worked, for no gain. Real regression on
+   a conversational-latency product; stated, not buried.
+2. **The AEC now shares core 0 with Wi-Fi**, and its cost there is noisier: `aec_us` 8.8–15.2 ms
+   vs a steady ~7.6 ms inline. It is pipelined so nothing waits on it, but the ceiling is now the
+   20 ms frame on *that* core — worth watching if the mesh task grows.
+3. **`aecdrop`** counts frames the pipeline could not accept or return (a full queue). It primes
+   to 1 at boot and must stay flat; a rising count means the canceller is not keeping up and mic
+   frames are going untransmitted.
+
 ### The budget, after the fix
+
+**Core 1** (the audio deadline), with the AEC on core 0 and Opus at complexity 5:
 
 | Component | at 1 talker | at 7 talkers (8-node mesh) | source |
 |---|---:|---:|---|
-| esp-sr AEC (`aec_us`, LOW_COST/flen=2) | ~7.6 ms | ~7.6 ms (talker-independent) | this doc |
-| **Opus encode (complexity 0)** | **~5.6 ms** | ~5.6 ms (talker-independent) | this doc, measured |
-| capture + seal/send + RX drain + playback | ~3.6 ms | ~3.6 ms | this doc, measured |
+| AEC queue handoff (`hand_us`) | ~0.02 ms | ~0.02 ms | measured |
+| **Opus encode (complexity 5)** | **~11.8 ms** | ~11.8 ms (talker-independent) | measured |
+| seal/send + RX drain + capture/playback | ~3.6 ms | ~4+ ms (more streams to drain) | measured |
 | `omi_mixer_tick` (decode + mix **only**) | ~1.4 ms | ~6.3 ms mean / ~8.6 ms max | `tdma-jitter.md` |
-| **Sum** | **~18.2 ms — measured, 50.0 Hz** | **~23 ms mean / ~25 ms worst — OVER BUDGET** | — |
+| **Sum on core 1** | **~17 ms — measured, 50.0 Hz** | **~24–26 ms — OVER BUDGET** | — |
 
-1. **The 1-talker row is now a real measurement**, not arithmetic: the loop is observed at 50.0 Hz
-   with `cap=` blocking, which is what meeting the deadline looks like.
-2. **The 7-talker column is still arithmetic, and it now predicts FAILURE.** AEC + a 7-talker
-   mixer has never been run together, and on paper the sum exceeds 20 ms. The ~2 ms of slack at
-   1 talker is eaten by roughly the third additional talker.
+**Core 0** now carries the AEC (~8.8–15.2 ms) alongside Wi-Fi and the mesh beacon.
 
-⇒ **The combined AEC + multi-talker load on one core remains UNMEASURED, and the paper sum now
-says it does not fit.** `tdma-jitter.md`'s decode+mix sweep ran with **no AEC**, so its
-"decode+mix is not a bottleneck" result is scoped to that sweep alone. Measuring the combined
-case needs no new hardware — just one run with both inline. Do that before any CPU sign-off.
+1. **The 1-talker row is a real measurement**, not arithmetic: 50.0 Hz observed with `cap=`
+   blocking ~17.8 ms, which is what meeting the deadline looks like.
+2. **The 7-talker column is still arithmetic and still predicts FAILURE — at complexity 5.**
+   Roughly ~3 ms of slack remains at 1 talker and a 7-talker mixer wants ~8.6 ms.
+3. **Complexity 0 does not obviously rescue it either**: ~6 ms saved against ~7 ms more mixer +
+   RX drain lands at ~21 ms — still marginal. So **8 nodes is not a codec-setting problem**; it
+   needs the mixer/decode moved off core 1 as well (core 0 would then hold AEC ~9 + mix ~8.6 ≈
+   17.6 ms + Wi-Fi — also tight). Balancing three stages across two cores is the open design
+   question, and it is not answered here.
+
+⇒ **The combined AEC + multi-talker load remains UNMEASURED.** `tdma-jitter.md`'s decode+mix sweep
+ran with **no AEC**. It can be measured with the two boards on hand: `-DSYNTH_LOAD=1` fakes k
+talkers, so ramping k with the AEC inline gives the real curve. **Do that before any 8-node
+claim** — the current bench only proves the 2-node case.
+
+**Shipping setting today: complexity 5**, chosen by ear on a 2-node bench. It is a **2–4 node
+setting** until the sweep above says otherwise, and this is the reason to run it.
 
 ### Measuring this yourself — the `diag:` line
 

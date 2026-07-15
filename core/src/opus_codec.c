@@ -14,16 +14,15 @@ omi_opus_encoder *omi_opus_encoder_create(void)
         return NULL;
     }
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(OMI_TARGET_BITRATE));
-    /* BENCH EXPERIMENT 2026-07-15 — complexity 0, was 5. MEASURED on an S3: complexity 5 encodes
-     * a 20 ms frame in ~10.2 ms. The old comment here claimed "well under 20 ms", which was true
-     * of encode ALONE and false of the real loop: alongside the esp-sr AEC (~7.7 ms) the audio
-     * task needs ~22.5 ms per 20 ms frame, so it runs at ~47.6 Hz and starves the I2S TX DMA
-     * ~2.4x/s. The DMA repeats its last buffer when starved — audible clicks, generated in
-     * hardware downstream of every buffer the firmware can capture (which is why recorded WAVs
-     * looked clean while the speaker crackled). Encode cost was never measured until now.
-     * Tune UP to the highest complexity that keeps the measured loop under 20 ms — see the
-     * `diag:` line's enc= field. This is a measurement to be redone, not a magic number. */
-    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(0));
+    /* Complexity 5, and this value is MEASURED, not inherited (docs/aec.md → The missing term).
+     * On an ESP32-S3 @240 MHz / -O2, complexity 5 encodes a 20 ms frame in ~10.2 ms — half the
+     * frame. That was affordable only once the esp-sr AEC (~7.7 ms) moved OFF the audio core into
+     * its own task on core 0: inline, the two together needed ~22.5 ms per 20 ms frame, so the
+     * loop ran at ~47.6 Hz and starved the I2S TX DMA, which repeats its last buffer when starved
+     * — the audible "crackle". Complexity 0 (~5.6 ms) was the stopgap that proved the mechanism.
+     * Do not raise this without re-reading the `diag:` line's enc= against the measured loop:
+     * the ceiling is the 20 ms frame, not the encoder's own runtime. */
+    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
 
     omi_opus_encoder *e = calloc(1, sizeof(*e));
     if (e == NULL) {

@@ -77,12 +77,77 @@ static uint16_t  g_session;   /* random per boot — stamped on every voice fram
  * mesh_task beacons only while master. Simple bool — a one-cycle race on stand-down is benign. */
 static volatile bool g_is_master = true;
 
+/* Stats handoff — the audio task must NEVER touch the UART.
+ * ESP_LOG writes the console synchronously: ~300 bytes at 115200 baud blocks the CALLING task for
+ * ~26 ms, longer than the whole 20 ms frame. Printed from the audio task that starved the I2S TX
+ * DMA, and a starved DMA repeats its last buffer — an audible click, once per log line
+ * (docs/aec.md → The missing term). So the audio task only snprintf()s into these buffers (no
+ * I/O, ~100 us) and mesh_task on core 0 pays the UART cost.
+ * Handoff protocol: the audio task fills only when g_stat_n == 0, publishes by setting it, and
+ * the printer clears it. Single writer each way, one word — no lock needed. */
+#define OMI_STAT_LINES 3
+#define OMI_STAT_LEN   200
+static char g_stat[OMI_STAT_LINES][OMI_STAT_LEN];
+static volatile int g_stat_n;
+
+/* ---- AEC pipeline: the canceller runs on core 0, not on the audio core ----
+ * The esp-sr AEC costs ~7.7 ms of the 20 ms frame (docs/aec.md). Inline on core 1 it left ~2 ms
+ * of slack at ONE talker, and the corrected budget says 7 talkers (the 8-node design target)
+ * needs ~25 ms — i.e. it does not fit. Moving it off the audio core is the documented scaling fix.
+ *
+ * It has to be PIPELINED to buy anything: the audio task hands frame N to aec_task and encodes
+ * frame N-1's cleaned mic. If it blocked on the result instead, core 1 would idle for exactly as
+ * long as core 0 worked and the loop's wall time would be unchanged.
+ *
+ * COST: one frame (~20 ms) of extra TX latency. That is a real regression on a conversational-
+ * latency product and is the price of the headroom — state it, do not bury it.
+ *
+ * The AEC reference was already the PREVIOUS playout (`memcpy(ref, out)` at the end of the loop),
+ * so pipelining does not add reference skew — the aec_task receives the same (mic_N, ref_N-1)
+ * pairing the inline version used. Alignment is unchanged, which matters: esp-sr runs
+ * filter_length=2 and a jittery reference would cost ERLE.
+ *
+ * Queues are depth 2 and non-blocking in both directions: the audio task must never wait on the
+ * canceller. A full queue drops the frame and is COUNTED (aecdrop), never silently absorbed. */
+typedef struct {
+    int16_t mic[OMI_FRAME_SAMPLES];
+    int16_t ref[OMI_FRAME_SAMPLES];
+} omi_aec_job;
+
+static QueueHandle_t g_aec_in;    /* audio -> aec: (mic, ref) */
+static QueueHandle_t g_aec_out;   /* aec -> audio: cleaned mic */
+static volatile uint32_t g_aec_drop;   /* frames the pipeline could not accept/return */
+static volatile uint32_t g_aec_us;     /* last aec_process() duration — now measured on core 0 */
+
+/* aec_task is defined after the port globals it reads — see below. */
+
 /* Platform ports — initialized ONCE in app_main (single-threaded). The _start routines behind
  * these are not safe to call concurrently from both tasks (racing esp_wifi_init aborts). */
 static omi_radio_port      g_radio;
 static omi_audio_port      g_audio;
 static omi_echo_noise_port g_aec;
 static omi_clock_port      g_clock;
+
+/* The canceller, on core 0. See the AEC pipeline comment above for why it is pipelined and what
+ * that costs. Owns g_aec; the audio task no longer touches it. */
+static void aec_task(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "aec task up on core %d (canceller off the audio core)", xPortGetCoreID());
+    omi_echo_noise_port aec = g_aec;
+    static omi_aec_job job;   /* 1.3 KB — off-stack */
+    for (;;) {
+        if (xQueueReceive(g_aec_in, &job, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        int64_t t0 = esp_timer_get_time();
+        aec.process(aec.ctx, job.mic, job.ref, OMI_FRAME_SAMPLES);
+        g_aec_us = (uint32_t)(esp_timer_get_time() - t0);
+        if (xQueueSend(g_aec_out, job.mic, 0) != pdTRUE) {
+            g_aec_drop++;   /* audio task hasn't drained — report, don't stall the canceller */
+        }
+    }
+}
 
 /* Stage-B phone bridge: fold the consumer-link's decoded phone audio (S3 I2S1 slave RX) into the
  * mesh mix. Ducked under intercom voice by a smoothed gain — fast attack (~50 ms) when a talker
@@ -213,8 +278,7 @@ static void audio_task(void *arg)
     ESP_LOGI(TAG, "audio task up on core %d (full-duplex voice over mesh)", xPortGetCoreID());
 
     omi_audio_port      audio = g_audio;
-    omi_echo_noise_port aec   = g_aec;
-    omi_radio_port      radio = g_radio;
+    omi_radio_port      radio = g_radio;   /* the AEC port is owned by aec_task on core 0 */
 
     omi_timesync ts;
     omi_timesync_init(&ts);
@@ -296,16 +360,30 @@ static void audio_task(void *arg)
             st_loops++;
         }
 
-        /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
+        /* ---- TX: mic -> [AEC on core 0] -> Opus -> seal -> frame -> broadcast ----
+         * Hand this frame to the canceller and encode the PREVIOUS one it has finished. Both
+         * queue ops are non-blocking: a stalled canceller must never stall the audio deadline. */
         int n;
         PHASE(ph_cap, n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES));
         if (n == OMI_FRAME_SAMPLES && g_group_ok && g_aec_ok) {
             int64_t a0 = esp_timer_get_time();
-            aec.process(aec.ctx, mic, ref, n);
-            aec_sum_us += (uint64_t)(esp_timer_get_time() - a0);
+            {
+                static omi_aec_job job;   /* off-stack: 1.3 KB */
+                memcpy(job.mic, mic, sizeof(job.mic));
+                memcpy(job.ref, ref, sizeof(job.ref));
+                if (xQueueSend(g_aec_in, &job, 0) != pdTRUE) {
+                    g_aec_drop++;   /* canceller behind → this mic frame is not transmitted */
+                }
+            }
+            /* Cleaned frame N-1, if the canceller has produced one yet (empty while the pipeline
+             * fills on the first frame). `mic` is reused as the cleaned buffer from here on. */
+            bool have_clean = (xQueueReceive(g_aec_out, mic, 0) == pdTRUE);
+            aec_sum_us += (uint64_t)(esp_timer_get_time() - a0);   /* handoff cost, NOT AEC cost */
             aec_n++;
-            int ob;
-            PHASE(ph_enc, ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES));
+            int ob = 0;
+            if (have_clean) {
+                PHASE(ph_enc, ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES));
+            }
 
             /* Number of synthetic voice streams this board emits this frame, and the base
              * originator UID they occupy. Normal build: 1 stream, this node's own UID. */
@@ -441,54 +519,56 @@ static void audio_task(void *arg)
             if (mdt > mix_max_us) mix_max_us = mdt;
         }
 
-        /* ---- Bring-up stats. 5 s, NOT 1 s, and that interval is load-bearing ----
-         * ESP_LOG writes the console UART synchronously: ~300 bytes at 115200 blocks THIS task
-         * for ~26 ms — longer than the whole frame (see loop_max in the diag line). At 1 Hz that
-         * cost ~1.3 frames/s of the 20 ms budget on its own and starved the I2S TX DMA. Raising
-         * the rate here re-breaks the audio; the real fix is to move printing off the audio task
-         * (snapshot the counters, print from core 0). Until then: do not "tidy" this back to 1 s. */
+        /* ---- 1 Hz bring-up stats. FORMAT here (cheap), PRINT on core 0 (see g_stat) ---- */
         int64_t now = esp_timer_get_time();
-        if (now - st_t >= 5000000) {
+        if (now - st_t >= 1000000) {
             uint32_t drops_now = omi_esp32s3_radio_rx_drops();
             uint32_t drops = drops_now - drops_prev;   /* RX-queue overflow this second */
             drops_prev = drops_now;
             unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
-            unsigned aec_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;
+            unsigned hand_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;   /* queue handoff */
             uint32_t ovf_now = omi_esp32s3_audio_rx_ovf();
             uint32_t ovf = ovf_now - ovf_prev;   /* mic chunks the DMA discarded this second */
             ovf_prev = ovf_now;
-            ESP_LOGI(TAG,
-                     "diag: loops=%u loop_max=%lldus | txfail=%u ovf=%u | WORST-US cap=%lld enc=%lld tx=%lld rx=%lld play=%lld",
-                     (unsigned)st_loops, (long long)loop_max_us, (unsigned)st_txfail, (unsigned)ovf,
-                     (long long)ph_cap, (long long)ph_enc, (long long)ph_tx,
-                     (long long)ph_rx, (long long)ph_play);
+            /* Skip a report rather than stall the audio task waiting for the printer to drain —
+             * a dropped diagnostic line is free, a missed frame deadline is a click. */
+            if (g_stat_n == 0) {
+                int k = 0;
+                snprintf(g_stat[k++], OMI_STAT_LEN,
+                         "diag: loops=%u loop_max=%lldus | txfail=%u ovf=%u aecdrop=%u | WORST-US cap=%lld enc=%lld tx=%lld rx=%lld play=%lld",
+                         (unsigned)st_loops, (long long)loop_max_us, (unsigned)st_txfail, (unsigned)ovf,
+                         (unsigned)g_aec_drop,
+                         (long long)ph_cap, (long long)ph_enc, (long long)ph_tx,
+                         (long long)ph_rx, (long long)ph_play);
+                snprintf(g_stat[k++], OMI_STAT_LEN,
+                         "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u(core0) hand_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u duck=%d%% | %s off=%lldus",
+                         (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
+                         (unsigned)g_aec_us, hand_mean, mix_mean, (unsigned)mix_max_us,
+                         omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
+                         omi_esp32s3_bridge_active() ? "STREAM" : "idle",
+                         (unsigned)g_br_frames, (unsigned)g_br_samples, (int)(g_duck * 100 / DUCK_UNITY),
+                         omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
+                         (long long)ts.offset_us);
+                /* Per-talker link line (ELRS-style LQ% + RSSI dBm), only while voice is arriving —
+                 * active window 2 s matches the LQ window, so a vanished peer drops off after 2 s. */
+                omi_link_report lr[OMI_LINK_MAX_TALKERS];
+                int ln = omi_link_stats_report(&links, (uint64_t)now, 2000000, lr, OMI_LINK_MAX_TALKERS);
+                if (ln > 0) {
+                    char lbuf[160];
+                    int off = 0;
+                    for (int i = 0; i < ln && off < (int)sizeof(lbuf) - 40; i++) {
+                        off += snprintf(&lbuf[off], sizeof(lbuf) - (size_t)off,
+                                        "%suid=%02X lq=%d%% rssi=%d dBm (avg %d)",
+                                        i ? " | " : "",
+                                        lr[i].originator, lr[i].lq_pct,
+                                        lr[i].rssi_last, lr[i].rssi_avg);
+                    }
+                    snprintf(g_stat[k++], OMI_STAT_LEN, "links: %s", lbuf);
+                }
+                g_stat_n = k;   /* publish */
+            }
             st_loops = 0; st_txfail = 0; loop_max_us = 0;
             ph_cap = ph_enc = ph_tx = ph_rx = ph_play = 0;
-            ESP_LOGI(TAG,
-                     "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u duck=%d%% | %s off=%lldus",
-                     (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,
-                     aec_mean, mix_mean, (unsigned)mix_max_us,
-                     omi_mixer_active(mixer), (unsigned)st_dec, (unsigned)st_conceal,
-                     omi_esp32s3_bridge_active() ? "STREAM" : "idle",
-                     (unsigned)g_br_frames, (unsigned)g_br_samples, (int)(g_duck * 100 / DUCK_UNITY),
-                     omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
-                     (long long)ts.offset_us);
-            /* Per-talker link line (ELRS-style LQ% + RSSI dBm), only while voice is arriving —
-             * active window 2 s matches the LQ window, so a vanished peer drops off after 2 s. */
-            omi_link_report lr[OMI_LINK_MAX_TALKERS];
-            int ln = omi_link_stats_report(&links, (uint64_t)now, 2000000, lr, OMI_LINK_MAX_TALKERS);
-            if (ln > 0) {
-                char lbuf[160];
-                int off = 0;
-                for (int i = 0; i < ln && off < (int)sizeof(lbuf) - 40; i++) {
-                    off += snprintf(&lbuf[off], sizeof(lbuf) - (size_t)off,
-                                    "%suid=%02X lq=%d%% rssi=%d dBm (avg %d)",
-                                    i ? " | " : "",
-                                    lr[i].originator, lr[i].lq_pct,
-                                    lr[i].rssi_last, lr[i].rssi_avg);
-                }
-                ESP_LOGI(TAG, "links: %s", lbuf);
-            }
             st_tx = st_dec = st_conceal = st_rx_ok = 0;
             mix_sum_us = 0; mix_ticks = 0; mix_max_us = 0;
             aec_sum_us = 0; aec_n = 0;
@@ -520,6 +600,19 @@ static void mesh_task(void *arg)
             omi_beacon_encode(&b, wire, sizeof(wire));
             radio.broadcast(radio.ctx, wire, sizeof(wire));
         }
+
+        /* Print the audio task's stats HERE, on core 0 — the synchronous UART write costs ~26 ms
+         * and would blow the 20 ms frame deadline on the audio core (see g_stat). It only delays
+         * the next beacon, which is harmless: master_time_us is stamped at send, so a late beacon
+         * carries a late-but-correct timestamp rather than a wrong one. */
+        int n = g_stat_n;
+        if (n > 0) {
+            for (int i = 0; i < n && i < OMI_STAT_LINES; i++) {
+                ESP_LOGI(TAG, "%s", g_stat[i]);
+            }
+            g_stat_n = 0;   /* release the buffers back to the audio task */
+        }
+
         vTaskDelay(pdMS_TO_TICKS(100));   /* 10 Hz beacon → faster timesync convergence */
     }
 }
@@ -778,8 +871,25 @@ void app_main(void)
     omi_esp32s3_bridge_start();             /* Stage-B: I2S1 slave RX from the consumer-link (phone audio) */
     ESP_LOGI(TAG, "ports up: clock now_us=%llu", (unsigned long long)g_clock.now_us(g_clock.ctx));
 
-    /* Dual-core split: audio+voice on core 1 (Opus VAR_ARRAYS need ~64 KB), mesh on core 0. */
+    /* AEC pipeline queues — depth 2: one frame in flight plus one of slack. Deeper would only
+     * add TX latency, since the audio task consumes exactly one per frame. */
+    g_aec_in  = xQueueCreate(2, sizeof(omi_aec_job));
+    g_aec_out = xQueueCreate(2, sizeof(int16_t) * OMI_FRAME_SAMPLES);
+    if (g_aec_in == NULL || g_aec_out == NULL) {
+        ESP_LOGE(TAG, "AEC pipeline queue alloc failed — voice TX disabled rather than run "
+                      "un-cancelled (same rule as an AEC init failure)");
+        g_aec_ok = false;
+    }
+
+    /* Core split: audio/voice on core 1 (Opus VAR_ARRAYS need ~64 KB), AEC + mesh on core 0.
+     * The AEC used to sit inline on core 1 and cost ~7.7 ms of the 20 ms frame, leaving ~2 ms of
+     * slack at ONE talker — the 8-node target needs ~25 ms and did not fit. See the aec_task
+     * comment for the pipeline's one-frame latency cost. Priority 6 matches the audio task: the
+     * canceller must not be starved by the mesh beacon, or the audio task finds nothing to encode. */
     xTaskCreatePinnedToCore(audio_task, "audio", 65536, NULL, 6, NULL, 1);
+    if (g_aec_ok) {
+        xTaskCreatePinnedToCore(aec_task, "aec", 16384, NULL, 6, NULL, 0);
+    }
     xTaskCreatePinnedToCore(mesh_task, "mesh", 4096, NULL, 5, NULL, 0);
 
     ESP_LOGI(TAG, "boot complete; tasks started");
