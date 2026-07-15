@@ -45,6 +45,12 @@ Works, but rough — usable, not finished:
   amp; the ceiling is a workaround, not a target. Needs the ≥220 µF bulk cap, then re-tune
   `OMI_LIM_CEIL`/`KNEE`/`OMI_SPK_GAIN_Q15`.
 - **+20 ms TX latency** from the AEC pipeline — the price of the 8-node CPU budget.
+- **The shipping codec setting is not the one that sounds best.** A blind A/B with a controlled
+  source (2026-07-16) found **complexity 5 audibly better**; complexity 0 is *"rather sharp"*. We
+  ship 0 because 2–8 nodes is a locked constraint and 5 (~11.8 ms encode) only fits 2–4 nodes.
+  Build `-DOPUS_COMPLEXITY=5` for a 2–4 node unit; the node prints its setting at boot. Escaping
+  the trade means moving the mixer to core 0 as well — measure with `-DSYNTH_LOAD=1` k=7
+  (`../docs/aec.md` → The complexity trade).
 
 Broken / not validated — do not read these as done:
 

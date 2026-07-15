@@ -6,10 +6,19 @@
 /* Encoder complexity. Default 0 (~5.6 ms/frame on an S3 @240 MHz, -O2) — a MEASURED value, not
  * an inherited one (docs/aec.md → The missing term).
  *
- * Complexity 5 (~11.8 ms) fits at 1 talker now that the esp-sr AEC runs on core 0, but leaves
- * only ~3 ms of slack, and the 8-node target (7 decoded talkers, ~8.6 ms of mixer) does not fit
- * in it. 2-8 nodes is a locked project constraint and audio complexity is not, so the scope wins.
- * Running 5 is a deliberate trade down to 2-4 nodes, not a free upgrade.
+ * THE DEFAULT IS NOT THE PREFERRED SOUND. A blind A/B (2026-07-16, controlled source: one podcast
+ * played into each talker's mic in turn, so identical content through both encoders; listener
+ * judged before knowing which unit was which) found **complexity 5 audibly better**, and
+ * complexity 0 "rather sharp to the ear". Complexity 5 (~11.8 ms) fits at 1 talker now that the
+ * esp-sr AEC runs on core 0 — but leaves only ~3 ms of slack, and the 8-node target (7 decoded
+ * talkers, ~8.6 ms of mixer) does not fit in it. 2-8 nodes is a locked project constraint and
+ * audio quality is not, so the scope wins by default. Running 5 is a deliberate trade down to
+ * 2-4 nodes, not a free upgrade.
+ *
+ * The trade may be escapable: moving the mixer/decode to core 0 (as the AEC already is) would
+ * free ~8.6 ms on core 1 ⇒ ~17 ms at 7 talkers, i.e. complexity 5 AND 8 nodes. Core 0 would then
+ * carry AEC ~9 + mix ~8.6 + Wi-Fi, which is tight — measure it (`-DSYNTH_LOAD=1`, k=7), do not
+ * reason about it. Until that measurement exists this default stands.
  *
  * Override per build: `idf.py -DOPUS_COMPLEXITY=5 build` (see core/CMakeLists.txt). The value is
  * logged at boot by mesh-node, so a board always states its own setting rather than relying on

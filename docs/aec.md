@@ -284,11 +284,34 @@ the ~0.1 ms observed. A pass carrying the artifact is a pass without it.
 | Decision | Verdict |
 |---|---|
 | **AEC on core 0** | **Required.** Inline adds ~7.7 ms to a ~19.9 ms loop ⇒ ~27 ms. Hard fail at 8 nodes, at any complexity. |
-| **Opus complexity 0** | **Required for 8 nodes.** Complexity 5 costs ~5.1 ms more ⇒ ~25 ms ⇒ fail. Complexity 5 is *audibly* better and fits at 1 talker, making it a deliberate **2–4 node** setting — not a free upgrade. |
+| **Opus complexity 0** | **Required for 8 nodes.** Complexity 5 costs ~5.1 ms more ⇒ ~25 ms ⇒ fail. Complexity 5 is *audibly* better (blind A/B, below) and fits at 1 talker, making it a deliberate **2–4 node** setting — not a free upgrade. |
 
-⇒ The 2–8 node scope is a locked project constraint and audio complexity is not, so **complexity
+⇒ The 2–8 node scope is a locked project constraint and audio quality is not, so **complexity
 0 + AEC on core 0 is the shipping configuration**, and the pipeline's +20 ms of TX latency is the
 price of that scope rather than a luxury.
+
+### The complexity trade is real — measured by ear (2026-07-16)
+
+**Blind A/B, controlled source.** A podcast was played from a laptop into each talker's mic in
+turn — identical content through both encoders, which speaking cannot achieve — and the listener
+judged at the far node *before* knowing which unit was which. Verdict: **complexity 5 is audibly
+better**; complexity 0 is *"rather sharp to the ear"*, consistent with a cruder rate-distortion
+search at 16 kbps.
+
+Two procedural notes, because an earlier attempt at this test was **invalid**:
+
+- **Only the TALKER's complexity matters.** Opus decode is complexity-independent, so a board's
+  own setting has no effect on what leaves its speaker. Judge the encoder you spoke into.
+- **Identify boards by machine, not memory.** The two kits are physically identical and *both
+  images report the same `fw=`* — the commit is the same, only the flag differs. `elf_sha`
+  distinguishes them without booting (`tools/board-id.sh`), and the node prints
+  `opus: complexity=N` in its boot banner. The 2026-07-15 A/B was discarded precisely because the
+  units got mixed up.
+
+**The trade may be escapable.** Moving the mixer/decode to core 0 — as the AEC already is — would
+free ~8.6 ms on core 1 ⇒ ~17 ms at 7 talkers, i.e. complexity 5 *and* 8 nodes. Core 0 would then
+carry AEC ~9 ms + mix ~8.6 ms + Wi-Fi, which is tight. **Measure it (`-DSYNTH_LOAD=1`, k=7); do
+not reason about it.** Until that measurement exists, complexity 0 stands as the default.
 
 **What is still unmeasured:** 8 *real* boards. This sweep proves the receiver's CPU carries seven
 decoded streams; it does not prove channel behaviour, relay, or self-heal at that size — those
