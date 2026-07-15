@@ -183,17 +183,24 @@ internal RAM is untouched). Delivery held ~99 %, RX-queue drops ≤ 1/s across t
 
 **Conclusion: decode+mix alone is not the bottleneck — but this sweep ran with NO AEC.** That is
 the load-bearing caveat. `aec.md` measures the esp-sr AEC at **~7.6 ms** on this same core and
-reaches the opposite verdict ("headroom is thin"). On paper the two sum to **~13.9 ms mean /
-~16.2 ms worst case** of the 20 ms frame — and at just 1 talker the audio loop already only
-reaches **~48 of 50 fps**, so ~4% of deadlines are missed before the mixer is loaded at all.
+reaches the opposite verdict ("headroom is thin").
 
-⇒ **The combined AEC + 7-talker mixer load on one core is UNMEASURED.** They were measured in
-separate sessions, in separate builds, never together. Nothing here supports "fits comfortably";
-the reconciled budget lives in `aec.md` → *Frame budget on core 1* — treat that as canonical.
+> **Updated 2026-07-15 — the paper sum here was missing a term.** Both this doc and `aec.md`
+> omitted **Opus encode**, which is *not* inside `omi_mixer_tick` (that only decodes and mixes)
+> and had never been timed: **~10.2 ms/frame at complexity 5**. That, not scheduling noise, was
+> the "~48 of 50 fps"; it starved the I2S TX DMA into repeating buffers, which was the audible
+> crackle. At complexity 0 (~5.6 ms) the loop is a measured **50.0 Hz** at 1 talker.
+> **The 7-talker case now sums to ~23–25 ms — over the 20 ms frame.** See `aec.md` → *The missing
+> term*, which is canonical.
+
+⇒ **The combined AEC + 7-talker mixer load on one core is UNMEASURED, and the corrected paper sum
+now predicts it does NOT fit.** They were measured in separate sessions, in separate builds, never
+together. Nothing here supports "fits comfortably"; the reconciled budget lives in `aec.md` →
+*Frame budget on core 1* — treat that as canonical.
 
 Status of what remains:
-- **esp-sr AEC is integrated and live** (~48 fps, `aec.md`, same date) — **not** speaker-gated as
-  code. What is speaker-gated is its **real acoustic validation**; every ERLE number to date is
-  against a software echo simulator.
+- **esp-sr AEC is integrated and live** (50.0 fps since 2026-07-15, `aec.md`) — **not**
+  speaker-gated as code. What is speaker-gated is its **real acoustic validation**; every ERLE
+  number to date is against a software echo simulator.
 - **Relay / self-heal topology** — unimplemented; needs 4+ boards.
 - **AEC + multi-talker CPU together** — needs no new hardware, just a combined run. Untested.

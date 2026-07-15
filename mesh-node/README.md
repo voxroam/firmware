@@ -7,8 +7,13 @@ backends `../platform/esp32s3` as out-of-tree components.
 
 Validated on hardware:
 
-- **Full-duplex Opus voice over ESP-NOW**, open-mic (no PTT), AES-CCM sealed, ~48 fps sustained
-  with `conceal=0` (`../docs/aec.md` → The CPU story).
+- **Full-duplex Opus voice over ESP-NOW**, open-mic (no PTT), AES-CCM sealed, **50.0 fps
+  sustained** with `conceal=0` — i.e. the 20 ms deadline is met, verified by the loop blocking on
+  the I2S clock rather than by frame count alone. The long-standing ~48 fps (~4% deadline miss)
+  was **Opus encode at complexity 5 costing ~10.2 ms/frame**, a term missing from the budget; it
+  starved the I2S TX DMA into repeating buffers, which was the audible "crackle". Encode is now
+  **complexity 0** (~5.6 ms) — a real quality trade, and only ~2 ms of slack remains.
+  See `../docs/aec.md` → The missing term.
 - **Multi-talker mixer** — one jitter buffer + one Opus decoder per remote originator, summed
   per playout tick (`../core/src/mixer.c`).
 - **esp-sr AEC live in the voice path** — the bare canceller `esp_aec.h`, ~7.6 ms/frame
@@ -154,7 +159,8 @@ to set the binding phrase (see `../security.md` → Provisioning). Hardware test
    `../tools/smoke-tests/mic-check` (live level meter, no amp/speaker needed). The validated
    capture pipeline (32-bit read → DC-block → gain → clamp) is in `../platform/esp32s3/audio_i2s.c`;
    tune `OMI_I2S_SLOT` (dead-silent ⇒ `I2S_STD_SLOT_RIGHT`) and `OMI_MIC_GAIN` (smaller = louder).
-5. **Voice** — full-duplex Opus over ESP-NOW with the mixer and AEC live, ~48 fps.
+5. **Voice** — full-duplex Opus over ESP-NOW with the mixer and AEC live, 50.0 fps
+   (`diag: loops=250` per 5 s window, `cap=` blocking — see `../docs/aec.md`).
 
 ## Next
 

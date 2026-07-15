@@ -144,8 +144,13 @@ MALLOC_CAP_INTERNAL`) and run the lighter `AEC_MODE_VOIP_LOW_COST` / `filter_len
 
 Result on-target: **~48 fps voice, AEC active, no crash — against a 50 fps deadline.** 20 ms
 frames mean 50 fps is the requirement, so a sustained ~48 fps is **not a pass**: the audio loop
-misses its deadline on ~4% of frames with the AEC inline. Root-cause or account for it before
-sign-off. The cause is **not established** — the measurement does not identify it.
+misses its deadline on ~4% of frames with the AEC inline.
+
+> **RESOLVED 2026-07-15 — see [The missing term](#the-missing-term--opus-encode-2026-07-15).**
+> The unexplained ~4% was **Opus encode at complexity 5 (~10.2 ms/frame)**, a cost that had never
+> been measured on target and was **absent from the budget table below**. It was not a rounding
+> error or scheduling noise: it was the largest single term in the loop. It also had an *audible*
+> consequence that went undiagnosed for two days — the "crackle".
 
 `conceal=0` does **not** clear this: `conceal` counts frames the *jitter buffer* had to fill for
 missing *remote* audio. It measures the receive path, not the local capture loop, and is blind to
@@ -158,27 +163,95 @@ by design.
 
 ## Frame budget on core 1 (canonical — reconciles this doc with `tdma-jitter.md`)
 
-The AEC cost here and the decode+mix cost in `tdma-jitter.md` were measured in **separate
-sessions, in separate builds, never together**. Combined on paper, against the 20 ms frame:
+### The missing term — Opus encode (2026-07-15)
+
+This table used to carry two rows, AEC and `omi_mixer_tick`, crediting the latter with "1 encode
++ N decode + mix". **`omi_mixer_tick` does not encode.** It decodes each talker and sums them
+(`core/src/mixer.c`); the encode is a separate `omi_opus_encode` call in `app_main`'s TX path,
+and it was **never timed**. The canonical budget therefore omitted its own largest term, and the
+unexplained ~4% deadline miss was the visible edge of it.
+
+Measured per phase, ESP32-S3 @240 MHz, `-O2`, 1 talker (via the `diag:` line, below):
+
+| Phase | worst µs | note |
+|---|---:|---|
+| I2S capture | 105 | **not blocking ⇒ the loop is already behind** |
+| esp-sr AEC | ~7,700 | as above |
+| **Opus encode (complexity 5)** | **10,193** | **half the frame. Never previously measured.** |
+| seal + ESP-NOW send | 1,508 | |
+| RX drain (open + dedup + jitter push) | 1,985 | |
+| `omi_mixer_tick` (decode + mix) | ~1,400 | |
+| I2S playback | 96 | **not blocking ⇒ the DMA is running dry** |
+| **Total** | **~22.5 ms** | **in a 20 ms frame ⇒ 47.6 Hz, not 50** |
+
+**Why it was audible: a starved I2S DMA repeats.** Feeding a 50 fps I2S sink from a 47.6 fps loop
+starves the TX DMA ~2.4×/s, and a starved I2S DMA **re-plays its last buffer** rather than going
+silent. That repeat is a step discontinuity — a click, perceived as *"random, like rain on a
+steel roof"*. It cost two days, because every clue looked exculpatory and every clue was **true**:
+
+| Observation | Why it did not clear the firmware |
+|---|---|
+| `MESH_CAP` dumps of the playout buffer are clean | the repeat is made **in the DMA, downstream of every buffer firmware can capture** |
+| `TONE_TEST` through the same amp + speaker is clean | that loop has no AEC, no codec, no logging — it never goes over budget |
+| silence is clean | repeating silence *is* silence |
+| not correlated with signal peaks | starvation is time-based, not level-based |
+| both directions crackle | both nodes run the same loop |
+| `ovf=0` — the mic DMA never overflows | the loss is on **playback**, not capture |
+
+**`cap=` and `play=` are the tells.** A healthy real-time loop finishes early and *blocks* on the
+hardware clock. Both returning in ~100 µs means neither ever waits — the loop is the bottleneck
+and the DMAs are starving. After the fix, `cap=15,280 µs`: it waits on the mic, as it should.
+
+**Fix and its cost.** `OPUS_SET_COMPLEXITY(5)` → **`0`**: encode ~10.2 → ~5.6 ms, loop a measured
+**50.0 Hz**, crackle gone (confirmed by ear — a podcast is clearly comprehensible, pronunciation
+and background audible). **Complexity 0 is a real quality trade taken to prove the mechanism**,
+not a sign-off value; it leaves ~2 ms of slack, so raising it needs headroom that does not exist
+today (see *Honest limits*).
+
+**Second offender, smaller but real:** `ESP_LOG` writes the console UART **synchronously** — ~300
+bytes at 115200 blocks the *calling task* ~26 ms, longer than a whole frame — and the stats were
+printed **from the audio task**. Worth ~1.3 frames/s at 1 Hz. The interval is now **5 s and that
+is load-bearing, not cosmetic**; the real fix is to snapshot the counters and print from core 0.
+
+### The budget, after the fix
 
 | Component | at 1 talker | at 7 talkers (8-node mesh) | source |
 |---|---:|---:|---|
 | esp-sr AEC (`aec_us`, LOW_COST/flen=2) | ~7.6 ms | ~7.6 ms (talker-independent) | this doc |
-| `omi_mixer_tick` (1 encode + N decode + mix) | ~1.7 ms | ~6.3 ms mean / ~8.6 ms max | `tdma-jitter.md` |
-| **Sum** | **~9.3 ms** | **~13.9 ms mean / ~16.2 ms worst case** | — |
+| **Opus encode (complexity 0)** | **~5.6 ms** | ~5.6 ms (talker-independent) | this doc, measured |
+| capture + seal/send + RX drain + playback | ~3.6 ms | ~3.6 ms | this doc, measured |
+| `omi_mixer_tick` (decode + mix **only**) | ~1.4 ms | ~6.3 ms mean / ~8.6 ms max | `tdma-jitter.md` |
+| **Sum** | **~18.2 ms — measured, 50.0 Hz** | **~23 ms mean / ~25 ms worst — OVER BUDGET** | — |
 
-Against 20 ms that looks survivable, but two things forbid calling it comfortable:
+1. **The 1-talker row is now a real measurement**, not arithmetic: the loop is observed at 50.0 Hz
+   with `cap=` blocking, which is what meeting the deadline looks like.
+2. **The 7-talker column is still arithmetic, and it now predicts FAILURE.** AEC + a 7-talker
+   mixer has never been run together, and on paper the sum exceeds 20 ms. The ~2 ms of slack at
+   1 talker is eaten by roughly the third additional talker.
 
-1. **The sum is arithmetic, not a measurement.** AEC + 7-talker mixer has **never been run
-   together**. It excludes I2S capture/playout, timesync, ESP-NOW send, and scheduling overhead.
-2. **At 1 talker — the ~9.3 ms row, the *easy* case — the loop already only reaches ~48 of 50
-   fps.** Whatever costs that ~4% is unaccounted for and is not in the table. Extrapolating to
-   ~16 ms worst case from a budget that already misses its deadline at 9.3 ms is not supported.
+⇒ **The combined AEC + multi-talker load on one core remains UNMEASURED, and the paper sum now
+says it does not fit.** `tdma-jitter.md`'s decode+mix sweep ran with **no AEC**, so its
+"decode+mix is not a bottleneck" result is scoped to that sweep alone. Measuring the combined
+case needs no new hardware — just one run with both inline. Do that before any CPU sign-off.
 
-⇒ **The combined AEC + multi-talker load on one core is UNMEASURED.** `tdma-jitter.md`'s
-decode+mix sweep ran with **no AEC**, so its "decode+mix is not a bottleneck" result is scoped to
-that sweep alone and says nothing about the two running together. Measuring the combined case
-needs no new hardware — just one run with both inline. Do that before any CPU sign-off.
+### Measuring this yourself — the `diag:` line
+
+Added 2026-07-15, because none of the above was visible before. A **mean** of 47 good frames
+hides one bad frame; the **max** is what found this.
+
+```
+diag: loops=250 loop_max=41946us | txfail=0 ovf=0 | WORST-US cap=15280 enc=5649 tx=1518 rx=1949 play=2037
+```
+
+| Field | Healthy | Meaning when unhealthy |
+|---|---|---|
+| `loops` | 50/s (250 per 5 s window) | below 50 ⇒ the loop is over budget; a DMA is starving |
+| `loop_max` | ~20 ms | a tail ⇒ something blocks the audio task (UART logging is a known one) |
+| `txfail` | 0 | `esp_now_send` rejecting frames — seq still advances, so the receiver conceals |
+| `ovf` | 0 | I2S **RX** DMA overflow: captured mic audio discarded. Silent — no seq gap, so nothing downstream can see it |
+| `cap` | **blocks (~15 ms)** | ~100 µs ⇒ the loop is behind; a DMA backlog feeds it instantly |
+| `play` | blocks (~2 ms) | ~100 µs ⇒ TX DMA is empty and repeating buffers ⇒ **clicks** |
+| `enc` | ~5.6 ms @ complexity 0 | the knob to tune against the budget |
 
 ## Honest limits / pending
 
