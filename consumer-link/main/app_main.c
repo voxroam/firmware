@@ -26,12 +26,24 @@
 #include "esp_gap_bt_api.h"
 #include "esp_a2dp_api.h"
 #include "esp_avrc_api.h"
+#include "esp_mac.h"
 #include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 
-#define DEV_NAME     "voxroam"
+/* Bluetooth name — PER-UNIT UNIQUE: "Voxroam-XXXX", XXXX = the last two bytes of this chip's BT
+ * MAC. A fixed name made every unit look identical to a phone, so testing a second one meant
+ * forgetting the first (two "voxroam" entries cannot be told apart, and a phone will happily
+ * reconnect to the wrong one). Same scheme the S3's provisioning SSID already uses
+ * (mesh-node/main/provisioning.c → "Voxroam-%02X%02X") — one convention, not two.
+ *
+ * Note the suffix is this CHIP's MAC, so a kit's classic and its S3 show different suffixes;
+ * they are different radios and cannot know each other's MAC without being told. What matters is
+ * that no two units collide on the phone's pairing list. */
+#define DEV_NAME_MAX 24
+static char s_dev_name[DEV_NAME_MAX];
+
 #define OUT_RATE     16000
 
 /* consumer-side I2S master out + PRIO — pins per hardware/schematics/wiring-devkitc-digital.md
@@ -324,7 +336,13 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_bluedroid_enable());
 
     ESP_ERROR_CHECK(esp_bt_gap_register_callback(gap_cb));
-    ESP_ERROR_CHECK(esp_bt_gap_set_device_name(DEV_NAME));
+
+    /* Name this unit from its own BT MAC — see s_dev_name. Read AFTER the controller is up so the
+     * BT MAC is the real one (it is the base MAC + 2, not the WiFi MAC). */
+    uint8_t btmac[6];
+    ESP_ERROR_CHECK(esp_read_mac(btmac, ESP_MAC_BT));
+    snprintf(s_dev_name, sizeof(s_dev_name), "Voxroam-%02X%02X", btmac[4], btmac[5]);
+    ESP_ERROR_CHECK(esp_bt_gap_set_device_name(s_dev_name));
     esp_bt_io_cap_t iocap = ESP_BT_IO_CAP_NONE;    /* SSP "Just Works" */
     ESP_ERROR_CHECK(esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &iocap, sizeof(iocap)));
 
@@ -352,5 +370,5 @@ void app_main(void)
     xTaskCreate(monitor_task, "mon", 3072, NULL, 4, NULL);
 
     ESP_ERROR_CHECK(esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE));
-    printf("[READY] discoverable as \"%s\" — pair your phone and play audio (nav/any)\n", DEV_NAME);
+    printf("[READY] discoverable as \"%s\" — pair your phone and play audio (nav/any)\n", s_dev_name);
 }
