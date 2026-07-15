@@ -44,6 +44,12 @@ uint32_t omi_esp32s3_radio_rx_drops(void);
  * feeding the per-talker link stats (omi/link_stats.h). Valid only after a receive() > 0. */
 int omi_esp32s3_radio_last_rx_rssi(void);
 
+/* Cumulative I2S RX DMA overflows: mic samples the audio task was too slow to collect, so the
+ * driver DISCARDED them. Nonzero means real captured audio is missing from the stream with no
+ * seq gap to mark it — an inaudible-to-the-protocol splice that the receiver plays as a click.
+ * Device-specific measurement hook, outside the portable omi_audio_port. */
+uint32_t omi_esp32s3_audio_rx_ovf(void);
+
 /* Stage-B consumer-link bridge (I2S1 slave RX from the classic-ESP32 A2DP node). Outside the
  * portable omi/ports.h vtable — it is a second, device-specific audio input the playout tick
  * folds into the mesh mix (ducked, PRIO-gated). See bridge_in.c. */

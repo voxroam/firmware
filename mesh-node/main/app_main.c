@@ -261,6 +261,18 @@ static void audio_task(void *arg)
 
     uint32_t st_tx = 0, st_dec = 0, st_conceal = 0;
     uint32_t st_rx_ok = 0;                                 /* opened+deduped frames/s (true RX-good) */
+    /* Why is txf ~47 and not 50? Three candidates, indistinguishable until now — the loop runs
+     * slow (loops<50), esp_now_send rejects frames (txfail>0), or the mic DMA overflows and audio
+     * is dropped before we ever see it (ovf>0). Each implies a different bug; measure, don't guess. */
+    uint32_t st_loops = 0, st_txfail = 0;
+    uint32_t ovf_prev = omi_esp32s3_audio_rx_ovf();
+    int64_t  loop_max_us = 0, loop_prev_us = esp_timer_get_time();
+    /* Worst case per phase, per window. The stall is ~18 ms and lands in exactly one of these;
+     * a max (not a mean) is what finds it, because a mean of 47 good frames hides one bad one. */
+    int64_t  ph_cap = 0, ph_enc = 0, ph_tx = 0, ph_rx = 0, ph_play = 0;
+    #define PHASE(var, expr) do { int64_t _t0 = esp_timer_get_time(); expr; \
+                                  int64_t _d = esp_timer_get_time() - _t0; \
+                                  if (_d > (var)) (var) = _d; } while (0)
     uint32_t drops_prev = omi_esp32s3_radio_rx_drops();    /* RX-queue overflow, per-second delta */
     int64_t  st_t = esp_timer_get_time();
 
@@ -273,14 +285,27 @@ static void audio_task(void *arg)
     uint32_t aec_n = 0;
 
     for (;;) {
+        /* Loop period, measured at the top: capture() blocks on the mic, so a healthy loop ticks
+         * at exactly the 20 ms frame cadence. A tail above 20 ms means the loop is over budget and
+         * the DMA is overflowing behind us. */
+        {
+            int64_t now_us = esp_timer_get_time();
+            int64_t dt = now_us - loop_prev_us;
+            loop_prev_us = now_us;
+            if (dt > loop_max_us) loop_max_us = dt;
+            st_loops++;
+        }
+
         /* ---- TX: mic -> AEC -> Opus -> seal -> frame -> broadcast ---- */
-        int n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES);
+        int n;
+        PHASE(ph_cap, n = audio.capture(audio.ctx, mic, OMI_FRAME_SAMPLES));
         if (n == OMI_FRAME_SAMPLES && g_group_ok && g_aec_ok) {
             int64_t a0 = esp_timer_get_time();
             aec.process(aec.ctx, mic, ref, n);
             aec_sum_us += (uint64_t)(esp_timer_get_time() - a0);
             aec_n++;
-            int ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES);
+            int ob;
+            PHASE(ph_enc, ob = omi_opus_encode(enc, mic, opus, OMI_VOICE_MAX_PAYLOAD - OMI_AEAD_TAG_BYTES));
 
             /* Number of synthetic voice streams this board emits this frame, and the base
              * originator UID they occupy. Normal build: 1 stream, this node's own UID. */
@@ -301,6 +326,7 @@ static void audio_task(void *arg)
             }
             base_uid = g_is_master ? 0x00 : 0x40;   /* disjoint synthetic ranges per board */
 #endif
+            int64_t _tx0 = esp_timer_get_time();
             if (ob > 0) {
                 for (int i = 0; i < nstreams; i++) {
                     uint8_t uid = (uint8_t)(base_uid + i);   /* normal build: i=0 -> g_self_uid */
@@ -318,13 +344,17 @@ static void audio_task(void *arg)
                     int w = omi_voice_frame_encode(&vf, wire, sizeof(wire));
                     if (w > 0 && radio.broadcast(radio.ctx, wire, (size_t)w) >= 0) {
                         st_tx++;
+                    } else {
+                        st_txfail++;   /* seq still advances → the receiver sees a gap and conceals */
                     }
                 }
             }
+            { int64_t _d = esp_timer_get_time() - _tx0; if (_d > ph_tx) ph_tx = _d; }
             tx_seq++;
         }
 
         /* ---- RX drain: beacon (timesync/election) vs voice (jitter + jitter buffer) ---- */
+        int64_t _rx0 = esp_timer_get_time();
         int rn;
         while ((rn = radio.receive(radio.ctx, rx, sizeof(rx))) > 0) {
             int64_t rx_us = omi_esp32s3_radio_last_rx_us();   /* true arrival (RX callback) */
@@ -360,6 +390,8 @@ static void audio_task(void *arg)
                                plain, (uint8_t)pl);
             }
         }
+
+        { int64_t _d = esp_timer_get_time() - _rx0; if (_d > ph_rx) ph_rx = _d; }
 
         /* ---- Playout: mix all active talkers -> one frame -> speaker ---- */
         {
@@ -400,7 +432,7 @@ static void audio_task(void *arg)
                 }
             }
 #endif
-            audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
+            PHASE(ph_play, audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES));
             memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference (incl. phone) */
             st_dec += dn;
             st_conceal += cn;
@@ -409,14 +441,29 @@ static void audio_task(void *arg)
             if (mdt > mix_max_us) mix_max_us = mdt;
         }
 
-        /* ---- 1 Hz bring-up stats (lets a headless bench confirm frames flow) ---- */
+        /* ---- Bring-up stats. 5 s, NOT 1 s, and that interval is load-bearing ----
+         * ESP_LOG writes the console UART synchronously: ~300 bytes at 115200 blocks THIS task
+         * for ~26 ms — longer than the whole frame (see loop_max in the diag line). At 1 Hz that
+         * cost ~1.3 frames/s of the 20 ms budget on its own and starved the I2S TX DMA. Raising
+         * the rate here re-breaks the audio; the real fix is to move printing off the audio task
+         * (snapshot the counters, print from core 0). Until then: do not "tidy" this back to 1 s. */
         int64_t now = esp_timer_get_time();
-        if (now - st_t >= 1000000) {
+        if (now - st_t >= 5000000) {
             uint32_t drops_now = omi_esp32s3_radio_rx_drops();
             uint32_t drops = drops_now - drops_prev;   /* RX-queue overflow this second */
             drops_prev = drops_now;
             unsigned mix_mean = mix_ticks ? (unsigned)(mix_sum_us / mix_ticks) : 0;
             unsigned aec_mean = aec_n ? (unsigned)(aec_sum_us / aec_n) : 0;
+            uint32_t ovf_now = omi_esp32s3_audio_rx_ovf();
+            uint32_t ovf = ovf_now - ovf_prev;   /* mic chunks the DMA discarded this second */
+            ovf_prev = ovf_now;
+            ESP_LOGI(TAG,
+                     "diag: loops=%u loop_max=%lldus | txfail=%u ovf=%u | WORST-US cap=%lld enc=%lld tx=%lld rx=%lld play=%lld",
+                     (unsigned)st_loops, (long long)loop_max_us, (unsigned)st_txfail, (unsigned)ovf,
+                     (long long)ph_cap, (long long)ph_enc, (long long)ph_tx,
+                     (long long)ph_rx, (long long)ph_play);
+            st_loops = 0; st_txfail = 0; loop_max_us = 0;
+            ph_cap = ph_enc = ph_tx = ph_rx = ph_play = 0;
             ESP_LOGI(TAG,
                      "load: txf=%u rxok=%u rxdrop=%u | aec_us=%u mix tick_us=%u/%u | talk=%d dec=%u con=%u | phone=%s br_f=%u br_smp=%u duck=%d%% | %s off=%lldus",
                      (unsigned)st_tx, (unsigned)st_rx_ok, (unsigned)drops,

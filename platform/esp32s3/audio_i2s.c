@@ -43,6 +43,26 @@ static i2s_chan_handle_t s_tx;
 static i2s_chan_handle_t s_rx;
 static bool s_started;
 
+/* RX DMA overflow count. The driver raises this when captured mic samples arrive with no free
+ * DMA buffer to land in — i.e. the audio task did not read fast enough and REAL MIC AUDIO WAS
+ * DISCARDED. It is silent by construction: capture() blocks on portMAX_DELAY so it never returns
+ * short, the sequence numbers stay contiguous, and the receiver has no way to know a chunk went
+ * missing — no gap, so nothing to conceal. The stream simply has a splice in it, which is a
+ * click. Counting this turns "unexplained ~47/50 fps" into a measurement. */
+static volatile uint32_t s_rx_ovf;
+
+static bool IRAM_ATTR on_rx_ovf(i2s_chan_handle_t h, i2s_event_data_t *e, void *user)
+{
+    (void)h; (void)e; (void)user;
+    s_rx_ovf++;
+    return false;   /* no task woken */
+}
+
+uint32_t omi_esp32s3_audio_rx_ovf(void)
+{
+    return s_rx_ovf;
+}
+
 /* Soft peak limiter for the capture stage: unity gain below the knee, 4:1 compression above it
  * toward a ceiling below full scale. Tames breath/plosive transients that would otherwise clip,
  * without pulling down quiet (whisper-level) speech. AGC runs downstream of this in the product. */
@@ -85,6 +105,12 @@ static void audio_start(void)
 
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_tx, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_rx, &std_cfg));
+
+    /* Must be registered before enable. See s_rx_ovf — this is the only way a dropped mic chunk
+     * is observable at all; every other counter downstream reads perfectly healthy through it. */
+    i2s_event_callbacks_t cbs = { .on_recv_q_ovf = on_rx_ovf };
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(s_rx, &cbs, NULL));
+
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
     ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
 
