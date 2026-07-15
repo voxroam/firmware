@@ -99,8 +99,30 @@ works once the jumper GND returns are right; if download mode still can't be ent
 
 ---
 
-**Two commands that matter:**
+**Three commands that matter:**
 ```sh
 ./incoming-inspect.sh --expect s3 --label node-1    # inspect (no flash)
 idf.py build flash monitor                          # smoke test (flashes)
+./board-id.sh                                       # which board + which build (no boot)
 ```
+
+## Which board is this?
+
+The kits are wired identically and **cannot be told apart by looking**. Identify by MAC, and
+check the firmware build at the same time — neither needs the app to run:
+
+```sh
+./board-id.sh                  # or --port /dev/cu.XXXX if several are attached
+# mac=3c:0f:02:d7:ca:d0  fw=c60a06f  project=mesh-node
+```
+
+It reads the MAC and the `esp_app_desc_t` straight from flash (app offset from
+`../mesh-node/partitions.csv`), so it works on a crash-looping board and needs no reset — the
+boot banner prints the same version but only at boot, which a running node has long passed.
+`fw` is `git describe`; a **`-dirty`** suffix means the image carries uncommitted changes and is
+not reproducible from git alone. `elf_sha` distinguishes two images that share a git hash.
+
+> **Duplicate FTDI serials.** Both adapters report `A5069RR4`, so macOS creates only ONE
+> `/dev/cu.usbserial-A5069RR4` when both are plugged — and it binds to whichever enumerated
+> first. The other board is then invisible, and a flash silently hits the wrong node. Attach
+> **one S3 at a time**, and run `board-id.sh` to confirm which one you have before flashing.
