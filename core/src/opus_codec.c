@@ -3,6 +3,31 @@
 #include <opus.h>
 #include <stdlib.h>
 
+/* Encoder complexity. Default 0 (~5.6 ms/frame on an S3 @240 MHz, -O2) — a MEASURED value, not
+ * an inherited one (docs/aec.md → The missing term).
+ *
+ * Complexity 5 (~11.8 ms) fits at 1 talker now that the esp-sr AEC runs on core 0, but leaves
+ * only ~3 ms of slack, and the 8-node target (7 decoded talkers, ~8.6 ms of mixer) does not fit
+ * in it. 2-8 nodes is a locked project constraint and audio complexity is not, so the scope wins.
+ * Running 5 is a deliberate trade down to 2-4 nodes, not a free upgrade.
+ *
+ * Override per build: `idf.py -DOPUS_COMPLEXITY=5 build` (see core/CMakeLists.txt). The value is
+ * logged at boot by mesh-node, so a board always states its own setting rather than relying on
+ * anyone's memory of what was flashed — an A/B on 2026-07-15 was invalidated exactly that way.
+ * The ceiling is the 20 ms FRAME, not the encoder's runtime: re-check `enc=` in the `diag:` line
+ * against the measured loop rate before raising it. */
+#ifndef OMI_OPUS_COMPLEXITY
+#define OMI_OPUS_COMPLEXITY 0
+#endif
+#if OMI_OPUS_COMPLEXITY < 0 || OMI_OPUS_COMPLEXITY > 10
+#error "OMI_OPUS_COMPLEXITY must be 0..10"
+#endif
+
+int omi_opus_encoder_complexity(void)
+{
+    return OMI_OPUS_COMPLEXITY;
+}
+
 struct omi_opus_encoder { OpusEncoder *enc; };
 struct omi_opus_decoder { OpusDecoder *dec; };
 
@@ -14,18 +39,7 @@ omi_opus_encoder *omi_opus_encoder_create(void)
         return NULL;
     }
     opus_encoder_ctl(enc, OPUS_SET_BITRATE(OMI_TARGET_BITRATE));
-    /* Complexity 0 (~5.6 ms/frame on an S3 @240 MHz, -O2), and this value is MEASURED, not
-     * inherited — see docs/aec.md → The missing term.
-     *
-     * Complexity 5 (~11.8 ms) is *audibly* better and DOES fit at 1 talker now that the esp-sr
-     * AEC runs on core 0 — but only ~3 ms of slack remains, and the 8-node target (7 decoded
-     * talkers, ~8.6 ms of mixer) does not fit in it. 2-8 nodes is a locked project constraint and
-     * "noticeably better" audio is not, so the scope wins: complexity 0 buys back ~6 ms for the
-     * mixer. Reverting to 5 is a deliberate trade to 2-4 nodes, not a free upgrade.
-     *
-     * The ceiling is the 20 ms frame, not the encoder's own runtime. Re-check `enc=` in the
-     * `diag:` line against the measured loop rate before touching this. */
-    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(0));
+    opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(OMI_OPUS_COMPLEXITY));
 
     omi_opus_encoder *e = calloc(1, sizeof(*e));
     if (e == NULL) {

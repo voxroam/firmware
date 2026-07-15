@@ -20,3 +20,11 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES mbedtls
 )
+
+# Opus encoder complexity: `idf.py -DOPUS_COMPLEXITY=5 build`. Default 0 (see opus_codec.c for
+# why: the 8-node frame budget, measured). A cache var, so toggling it forces a reconfigure —
+# and the node logs the value at boot, so no A/B depends on remembering which unit got which.
+if(DEFINED OPUS_COMPLEXITY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE OMI_OPUS_COMPLEXITY=${OPUS_COMPLEXITY})
+    message(STATUS "OPUS_COMPLEXITY=${OPUS_COMPLEXITY} — non-default Opus encoder complexity")
+endif()

@@ -22,6 +22,11 @@
 typedef struct omi_opus_encoder omi_opus_encoder;
 typedef struct omi_opus_decoder omi_opus_decoder;
 
+/* The encoder complexity this image was BUILT with (override: -DOPUS_COMPLEXITY=N). Report it at
+ * boot: a board must state its own setting rather than rely on anyone remembering what was
+ * flashed onto which unit — that is how the 2026-07-15 complexity A/B was invalidated. */
+int omi_opus_encoder_complexity(void);
+
 omi_opus_encoder *omi_opus_encoder_create(void);
 void omi_opus_encoder_destroy(omi_opus_encoder *e);
 

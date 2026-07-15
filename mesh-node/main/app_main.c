@@ -671,6 +671,9 @@ void app_main(void)
     printf("\n########## voxroam · mesh-node (intercom) ##########\n");
     printf("board:  %s    target: %s\n", omi_esp32s3_board_name(), CONFIG_IDF_TARGET);
     printf("fw:     %s    built %s %s\n", desc->version, desc->date, desc->time);
+    /* State the encoder setting: an A/B must never depend on remembering which unit was flashed
+     * with what (2026-07-15: one was invalidated exactly that way). Override -DOPUS_COMPLEXITY=N. */
+    printf("opus:   complexity=%d\n", omi_opus_encoder_complexity());
     printf("####################################################\n\n");
 
 #ifdef AEC_TEST

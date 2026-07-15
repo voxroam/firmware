@@ -43,6 +43,10 @@ add_library(omi_core STATIC
 target_include_directories(omi_core PUBLIC ${CORE_DIR}/include)
 target_link_libraries(omi_core PUBLIC PkgConfig::OPUS PkgConfig::MBEDCRYPTO)
 target_compile_options(omi_core PRIVATE -Wall -Wextra -Werror)
+# Match the device: -DOPUS_COMPLEXITY=N overrides the encoder complexity (default 0 in opus_codec.c).
+if(DEFINED OPUS_COMPLEXITY)
+    target_compile_definitions(omi_core PUBLIC OMI_OPUS_COMPLEXITY=${OPUS_COMPLEXITY})
+endif()
 
 # Unit tests — each returns non-zero on failure.
 set(OMI_TESTS voice_frame dedup jitter_buffer opus_codec crypto timesync slotmap election mixer link_stats)
