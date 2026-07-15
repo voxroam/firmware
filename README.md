@@ -354,14 +354,23 @@ original, or relayed packets loop forever.
 ```c
 typedef struct __attribute__((packed)) {
     uint8_t  originator_id;   // transmitting node
-    uint32_t sequence_num;    // for dedup
+    uint32_t sequence_num;    // for dedup; restarts at 0 each boot — hence `session`
+    uint16_t session;         // random per boot: reconnect after a reboot + AEAD nonce
+                              // uniqueness across boots  (WAS MISSING)
     uint8_t  ttl;             // hop limit — decrement per relay, drop at 0  (WAS MISSING)
     uint8_t  payload_len;     // Opus/LC3 bytes following
     uint8_t  opus_data[80];   // ~20 ms frame, not 120 ms  (WAS 240)
 } mesh_voice_packet_t;        // fits ESP-NOW 250-byte payload with headroom
 ```
 
-(Exact field widths and framing are PHY-dependent and finalize when the platform is locked.)
+`session` was added after a bench finding: a rebooted node's seq restarts at 0, which the
+receiver's replay window reads as a flood of stale frames — the node stayed **muted at every
+receiver** until its seq climbed past the pre-reboot high-water mark. The same restart also
+reused AEAD nonces under the (phrase-derived, reboot-surviving) group key. One field fixes
+both; see `core/include/omi/dedup.h` and `security.md` → Nonce.
+
+(Exact field widths and framing are PHY-dependent and finalize when the platform is locked.
+The serialized wire header is 9 bytes — `core/include/omi/voice_frame.h` is authoritative.)
 
 ---
 

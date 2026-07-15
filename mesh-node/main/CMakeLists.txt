@@ -53,6 +53,16 @@ if(BRIDGE_CAP)
     message(STATUS "BRIDGE_CAP set — building bridge-input capture firmware")
 endif()
 
+# Mesh playout capture: `idf.py -DMESH_CAP=1 build` runs the NORMAL mesh voice pipeline and, once
+# decoded voice appears, records 10 s of BOTH the raw mixer output (pre-gain) and the final
+# post-limiter playout (exactly what I2S gets) to PSRAM, then base64-dumps both — localizes
+# crackle: gaps/discontinuities in the dump = radio/concealment; clean dump but crackling
+# speaker = analog (amp rail sag). Dormant in a normal build. Build product with -DMESH_CAP=0.
+if(MESH_CAP)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MESH_CAP)
+    message(STATUS "MESH_CAP set — building mesh-playout capture firmware")
+endif()
+
 # Bridge input stream: `idf.py -DBRIDGE_STREAM=1 build` streams the bridge (phone) audio as 8 kHz
 # µ-law over UART (voicelink-demo wire format) so tools/record-wav.py captures any length for
 # Whisper. Dormant in a normal build. Build product with -DBRIDGE_STREAM=0.

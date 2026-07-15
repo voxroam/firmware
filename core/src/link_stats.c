@@ -12,12 +12,13 @@ void omi_link_stats_init(omi_link_stats *s)
     memset(s, 0, sizeof(*s));
 }
 
-/* Start a talker's window fresh at `seq` (first sight, or sender restart). */
-static void talker_reset(omi_link_talker *t, uint8_t originator, uint32_t seq)
+/* Start a talker's window fresh at `seq` (first sight, or a new session = sender reboot). */
+static void talker_reset(omi_link_talker *t, uint8_t originator, uint16_t session, uint32_t seq)
 {
     memset(t, 0, sizeof(*t));
     t->in_use = true;
     t->originator = originator;
+    t->session = session;
     t->head_seq = seq;
     t->span = 1;
     t->received = 1;
@@ -46,8 +47,8 @@ static omi_link_talker *find_or_claim(omi_link_stats *s, uint8_t originator)
     return oldest;
 }
 
-int omi_link_stats_on_frame(omi_link_stats *s, uint8_t originator, uint32_t seq,
-                            int rssi_dbm, uint64_t now_us)
+int omi_link_stats_on_frame(omi_link_stats *s, uint8_t originator, uint16_t session,
+                            uint32_t seq, int rssi_dbm, uint64_t now_us)
 {
     if (s == NULL) {
         return -1;
@@ -55,7 +56,9 @@ int omi_link_stats_on_frame(omi_link_stats *s, uint8_t originator, uint32_t seq,
     omi_link_talker *t = find_or_claim(s, originator);
 
     if (!t->in_use || t->originator != originator) {
-        talker_reset(t, originator, seq);                 /* first sight (or evicted slot) */
+        talker_reset(t, originator, session, seq);        /* first sight (or evicted slot) */
+    } else if (t->session != session) {
+        talker_reset(t, originator, session, seq);        /* sender rebooted → fresh link */
     } else if (seq > t->head_seq) {
         uint32_t delta = seq - t->head_seq;
         if (delta >= OMI_LINK_WINDOW) {
@@ -87,8 +90,10 @@ int omi_link_stats_on_frame(omi_link_stats *s, uint8_t originator, uint32_t seq,
             t->received++;
         }
     } else {
-        /* Far below the window: the sender restarted (seq reset). Fresh link, fresh window. */
-        talker_reset(t, originator, seq);
+        /* Far below the window on the SAME session — not a reboot (that changes the session).
+         * A very late straggler; dedup would have dropped it. Start a fresh window rather than
+         * fold an unexplained seq into the current one. */
+        talker_reset(t, originator, session, seq);
     }
 
     t->last_rx_us = now_us;

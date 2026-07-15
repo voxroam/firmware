@@ -32,6 +32,7 @@
 #include "esp_event.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 
@@ -67,6 +68,10 @@ static omi_group g_group;
 static bool      g_group_ok;
 static bool      g_aec_ok;    /* false = AEC required but not running -> TX gated (see boot) */
 static uint8_t   g_self_uid;
+static uint16_t  g_session;   /* random per boot — stamped on every voice frame we send. Lets
+                               * receivers tell "this node rebooted, its seq restarted" from
+                               * "these are stale/replayed frames", and keeps the AEAD nonce
+                               * unique across boots. See omi/voice_frame.h. */
 
 /* Master election: start as master; stand down when a lower-UID beacon is heard (audio_task RX).
  * mesh_task beacons only while master. Simple bool — a one-cycle race on stand-down is benign. */
@@ -161,6 +166,45 @@ static void mix_phone_bridge(int16_t *out, bool voice_present)
     }
 }
 
+#ifdef MESH_CAP
+/* Mesh playout capture (build with -DMESH_CAP=1): the normal pipeline runs untouched; once the
+ * first decoded voice frame appears, record MESH_CAP_SECONDS of BOTH the raw mixer output
+ * (pre-gain) and the final post-limiter playout (exactly what I2S gets) into PSRAM, then silence
+ * the logger and base64-dump both buffers forever (TONE_CAP/BRIDGE_CAP wire format, one OMICAP
+ * block per buffer, name= tag distinguishes them). Localizes crackle: concealment gaps appear in
+ * BOTH buffers; a limiter artifact appears only in playout; a clean pair with a crackling
+ * speaker means the fault is analog, after the DAC. */
+#define MESH_CAP_SECONDS 10
+#define MESH_CAP_SAMPLES (MESH_CAP_SECONDS * OMI_SAMPLE_RATE_HZ)
+
+static int16_t *s_cap_premix;
+static int16_t *s_cap_playout;
+static int      s_cap_got;      /* samples captured so far; -1 = not yet triggered */
+
+static void mesh_cap_dump(const char *name, const int16_t *pcm, int nsamples)
+{
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const uint8_t *raw = (const uint8_t *)pcm;
+    const int nbytes = nsamples * 2;
+    printf("\nOMICAP-BEGIN rate=%d samples=%d name=%s\n", OMI_SAMPLE_RATE_HZ, nsamples, name);
+    int col = 0;
+    for (int i = 0; i < nbytes; i += 3) {
+        uint32_t w = (uint32_t)raw[i] << 16;
+        if (i + 1 < nbytes) w |= (uint32_t)raw[i+1] << 8;
+        if (i + 2 < nbytes) w |= raw[i+2];
+        char o[4];
+        o[0] = b64[(w >> 18) & 0x3F];
+        o[1] = b64[(w >> 12) & 0x3F];
+        o[2] = (i + 1 < nbytes) ? b64[(w >> 6) & 0x3F] : '=';
+        o[3] = (i + 2 < nbytes) ? b64[w & 0x3F] : '=';
+        fwrite(o, 1, 4, stdout);
+        if ((col += 4) >= 76) { putchar('\n'); col = 0; }
+    }
+    printf("\nOMICAP-END\n");
+    fflush(stdout);
+}
+#endif
+
 /* Audio path — full-duplex voice over the mesh, plus RX drain + playout. Core 1.
  * Owns the codec, dedup, and jitter buffer (single task → no locking). */
 static void audio_task(void *arg)
@@ -202,6 +246,18 @@ static void audio_task(void *arg)
     static uint8_t rx[256];
 
     uint32_t tx_seq = 0;
+
+#ifdef MESH_CAP
+    s_cap_premix  = heap_caps_malloc(MESH_CAP_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    s_cap_playout = heap_caps_malloc(MESH_CAP_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    s_cap_got = -1;
+    if (s_cap_premix == NULL || s_cap_playout == NULL) {
+        ESP_LOGE(TAG, "MESH_CAP: PSRAM alloc of 2x %d samples failed", MESH_CAP_SAMPLES);
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGW(TAG, "MESH_CAP armed: waiting for decoded voice, then capturing %d s", MESH_CAP_SECONDS);
+#endif
 
     uint32_t st_tx = 0, st_dec = 0, st_conceal = 0;
     uint32_t st_rx_ok = 0;                                 /* opened+deduped frames/s (true RX-good) */
@@ -248,13 +304,14 @@ static void audio_task(void *arg)
             if (ob > 0) {
                 for (int i = 0; i < nstreams; i++) {
                     uint8_t uid = (uint8_t)(base_uid + i);   /* normal build: i=0 -> g_self_uid */
-                    int sl = omi_crypto_seal(&g_group, uid, tx_seq, opus, (size_t)ob,
+                    int sl = omi_crypto_seal(&g_group, uid, g_session, tx_seq, opus, (size_t)ob,
                                              sealed, sizeof(sealed));
                     if (sl <= 0) continue;
                     omi_voice_frame vf;
                     memset(&vf, 0, sizeof(vf));
                     vf.originator_id = uid;
                     vf.sequence_num  = tx_seq;
+                    vf.session       = g_session;
                     vf.ttl           = 1;
                     vf.payload_len   = (uint8_t)sl;
                     memcpy(vf.payload, sealed, (size_t)sl);
@@ -290,15 +347,17 @@ static void audio_task(void *arg)
                 continue;
             }
             uint8_t plain[OMI_VOICE_MAX_PAYLOAD];
-            int pl = omi_crypto_open(&g_group, rf.originator_id, rf.sequence_num,
+            int pl = omi_crypto_open(&g_group, rf.originator_id, rf.session, rf.sequence_num,
                                      rf.payload, rf.payload_len, plain, sizeof(plain));
-            if (pl >= 0 && omi_dedup_accept(&dedup, rf.originator_id, rf.sequence_num)) {
+            if (pl >= 0 && omi_dedup_accept(&dedup, rf.originator_id, rf.session, rf.sequence_num)) {
                 st_rx_ok++;   /* true RX-good rate (pre-mix): sags below sent rate on loss */
-                omi_link_stats_on_frame(&links, rf.originator_id, rf.sequence_num,
+                omi_link_stats_on_frame(&links, rf.originator_id, rf.session, rf.sequence_num,
                                         omi_esp32s3_radio_last_rx_rssi(), (uint64_t)rx_us);
                 /* Route to the originator's own jitter buffer + decoder (claims a talker slot
-                 * on first sight). Full table → dropped-and-reported inside the mixer. */
-                omi_mixer_push(mixer, rf.originator_id, rf.sequence_num, plain, (uint8_t)pl);
+                 * on first sight; a new session re-primes it). Full table → dropped-and-reported
+                 * inside the mixer. */
+                omi_mixer_push(mixer, rf.originator_id, rf.session, rf.sequence_num,
+                               plain, (uint8_t)pl);
             }
         }
 
@@ -309,10 +368,38 @@ static void audio_task(void *arg)
             omi_mixer_tick(mixer, out, &dn, &cn);   /* silence when no talker → keeps I2S clocked */
             int64_t mdt = esp_timer_get_time() - m0;
             mix_phone_bridge(out, dn > 0);   /* Stage-B: fold in phone audio (ducked), before AEC ref */
+#ifdef MESH_CAP
+            /* Deterministic trigger: capture starts 5 s after boot, full stop. Energy triggers
+             * (single-frame, then 100 ms sustained) both false-fired on ambient through the
+             * currently-weak remote mic — with voice barely above room tone no threshold
+             * separates them. Bench protocol instead: reset the board, talk from t=5 s to 15 s. */
+            if (s_cap_got < 0 && dn > 0 && esp_timer_get_time() > 5000000) {
+                s_cap_got = 0;
+                ESP_LOGW(TAG, "MESH_CAP: t+5s — capture started, speak now");
+            }
+            if (s_cap_got >= 0 && s_cap_got < MESH_CAP_SAMPLES) {
+                memcpy(&s_cap_premix[s_cap_got], out, sizeof(out));   /* pre-gain mixer output */
+            }
+#endif
             for (int i = 0; i < OMI_FRAME_SAMPLES; i++) {
                 int32_t s = ((int32_t)out[i] * OMI_SPK_GAIN_Q15) >> 15;   /* drive gain */
                 out[i] = omi_soft_limit(s);                               /* then limit peaks */
             }
+#ifdef MESH_CAP
+            if (s_cap_got >= 0 && s_cap_got < MESH_CAP_SAMPLES) {
+                memcpy(&s_cap_playout[s_cap_got], out, sizeof(out));  /* post-limiter = what I2S gets */
+                s_cap_got += OMI_FRAME_SAMPLES;
+                if (s_cap_got >= MESH_CAP_SAMPLES) {
+                    ESP_LOGW(TAG, "MESH_CAP: capture full, dumping (mesh voice stops now)");
+                    esp_log_level_set("*", ESP_LOG_NONE);   /* nothing may interleave the base64 */
+                    for (;;) {
+                        mesh_cap_dump("premix",  s_cap_premix,  MESH_CAP_SAMPLES);
+                        mesh_cap_dump("playout", s_cap_playout, MESH_CAP_SAMPLES);
+                        vTaskDelay(pdMS_TO_TICKS(3000));
+                    }
+                }
+            }
+#endif
             audio.playback(audio.ctx, out, OMI_FRAME_SAMPLES);
             memcpy(ref, out, sizeof(ref));   /* this playout is next frame's AEC reference (incl. phone) */
             st_dec += dn;
@@ -604,6 +691,16 @@ void app_main(void)
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     g_self_uid = mac[5];  /* provisional node id from MAC */
+
+    /* Per-boot session id, from the hardware RNG. 0 is not special-cased — it is a session id
+     * like any other; what matters is that a reboot yields a DIFFERENT one, so receivers see
+     * "new stream" rather than a flood of stale seqs. (esp_random is seeded by the RF noise
+     * source once Wi-Fi is up; at this point it is at worst weakly seeded, which is fine — this
+     * is a stream tag, not a secret. The AEAD's uniqueness needs only distinctness across our
+     * OWN boots.) A 16-bit space collides at ~1/65536 per reboot; a collision merely reproduces
+     * the OLD behaviour (dedup mutes the sender until seq catches up), it does not misdecode. */
+    g_session = (uint16_t)(esp_random() & 0xFFFFu);
+    ESP_LOGI(TAG, "session id: 0x%04X (new per boot)", g_session);
 
     omi_timesync ts;
     omi_timesync_init(&ts);

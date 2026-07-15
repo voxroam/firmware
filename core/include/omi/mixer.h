@@ -29,6 +29,7 @@
 typedef struct {
     bool              used;
     uint8_t           uid;
+    uint16_t          session;       /* sender's per-boot id; a change re-primes this slot */
     bool              started;       /* reached START_DEPTH → contributing to the mix */
     size_t            pushes;        /* frames buffered before priming completes */
     uint16_t          idle_ticks;    /* consecutive underruns → reclaim when past IDLE_RECLAIM */
@@ -47,8 +48,14 @@ void omi_mixer_destroy(omi_mixer *m);
 
 /* Route a decrypted voice payload to its originator's jitter buffer, claiming a talker slot on
  * first sight. Returns true if buffered; false if the frame was rejected (buffer full/stale) or
- * the talker table is full (no free slot — reported, not silently merged). */
-bool omi_mixer_push(omi_mixer *m, uint8_t originator, uint32_t seq,
+ * the talker table is full (no free slot — reported, not silently merged).
+ *
+ * `session` is the sender's per-boot id (omi/voice_frame.h). A changed session re-primes the
+ * slot: the jitter buffer has locked its playout position to the OLD seq run, so a rebooted
+ * sender's restarted seq would otherwise be rejected as already-played — muting a talker that
+ * dedup had already correctly re-admitted. The decoder is reset with it (its PLC state belongs
+ * to the old stream). */
+bool omi_mixer_push(omi_mixer *m, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *payload, uint8_t len);
 
 /* Produce one mixed OMI_FRAME_SAMPLES frame: pop+decode (or conceal) each started talker, sum,

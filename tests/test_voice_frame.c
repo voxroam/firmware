@@ -8,6 +8,7 @@ static void test_roundtrip(void)
     memset(&in, 0, sizeof(in));
     in.originator_id = 3;
     in.sequence_num  = 0x01020304u;   /* exercises all four LE bytes */
+    in.session       = 0xBEEF;        /* exercises both session LE bytes */
     in.ttl           = 2;
     in.payload_len   = 40;
     for (int i = 0; i < 40; i++) {
@@ -18,8 +19,9 @@ static void test_roundtrip(void)
     int n = omi_voice_frame_encode(&in, wire, sizeof(wire));
     CHECK(n == (int)OMI_VOICE_HDR_LEN + 40);
 
-    /* little-endian sequence on the wire */
+    /* little-endian sequence + session on the wire */
     CHECK(wire[1] == 0x04 && wire[2] == 0x03 && wire[3] == 0x02 && wire[4] == 0x01);
+    CHECK(wire[5] == 0xEF && wire[6] == 0xBE);
 
     omi_voice_frame out;
     memset(&out, 0, sizeof(out));
@@ -27,6 +29,7 @@ static void test_roundtrip(void)
     CHECK(r == 0);
     CHECK(out.originator_id == in.originator_id);
     CHECK(out.sequence_num == in.sequence_num);
+    CHECK(out.session == in.session);
     CHECK(out.ttl == in.ttl);
     CHECK(out.payload_len == in.payload_len);
     CHECK(memcmp(out.payload, in.payload, in.payload_len) == 0);
@@ -56,10 +59,10 @@ static void test_decode_errors(void)
 
     CHECK(omi_voice_frame_decode(buf, 3, &out) == -2);   /* shorter than header */
 
-    buf[6] = OMI_VOICE_MAX_PAYLOAD + 1;                  /* claims oversized payload */
+    buf[8] = OMI_VOICE_MAX_PAYLOAD + 1;                  /* claims oversized payload */
     CHECK(omi_voice_frame_decode(buf, OMI_VOICE_HDR_LEN, &out) == -3);
 
-    buf[6] = 40;                                         /* claims 40 but buffer too short */
+    buf[8] = 40;                                         /* claims 40 but buffer too short */
     CHECK(omi_voice_frame_decode(buf, OMI_VOICE_HDR_LEN + 10, &out) == -4);
 }
 

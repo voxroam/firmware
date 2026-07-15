@@ -35,7 +35,11 @@ static int sha256_domain(const char *domain, const uint8_t *msg, size_t msg_len,
     return 0;
 }
 
-static void build_nonce(uint8_t originator, uint32_t seq, uint8_t nonce[OMI_NONCE_BYTES])
+/* nonce = originator || seq || session, zero-padded. The session (random per boot) is what keeps
+ * (key, nonce) unique across reboots: seq restarts at 0 every boot, so without it a rebooted node
+ * would re-seal fresh audio under nonces it already used. See omi/crypto.h. */
+static void build_nonce(uint8_t originator, uint16_t session, uint32_t seq,
+                        uint8_t nonce[OMI_NONCE_BYTES])
 {
     memset(nonce, 0, OMI_NONCE_BYTES);
     nonce[0] = originator;
@@ -43,6 +47,8 @@ static void build_nonce(uint8_t originator, uint32_t seq, uint8_t nonce[OMI_NONC
     nonce[2] = (uint8_t)((seq >> 8) & 0xFFu);
     nonce[3] = (uint8_t)((seq >> 16) & 0xFFu);
     nonce[4] = (uint8_t)((seq >> 24) & 0xFFu);
+    nonce[5] = (uint8_t)(session & 0xFFu);
+    nonce[6] = (uint8_t)((session >> 8) & 0xFFu);
 }
 
 /* Import the group key as a volatile PSA key usable for CCM. Device firmware should cache
@@ -98,7 +104,7 @@ int omi_group_derive(const char *phrase, size_t phrase_len, omi_group *out)
     return (s == PSA_SUCCESS) ? 0 : -4;
 }
 
-int omi_crypto_seal(const omi_group *g, uint8_t originator, uint32_t seq,
+int omi_crypto_seal(const omi_group *g, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *plaintext, size_t len, uint8_t *out, size_t out_cap)
 {
     if (g == NULL || out == NULL || (len > 0 && plaintext == NULL)) {
@@ -117,7 +123,7 @@ int omi_crypto_seal(const omi_group *g, uint8_t originator, uint32_t seq,
     }
 
     uint8_t nonce[OMI_NONCE_BYTES];
-    build_nonce(originator, seq, nonce);
+    build_nonce(originator, session, seq, nonce);
 
     size_t out_len = 0;
     psa_status_t s = psa_aead_encrypt(kid, OMI_CCM_ALG, nonce, sizeof(nonce),
@@ -129,7 +135,7 @@ int omi_crypto_seal(const omi_group *g, uint8_t originator, uint32_t seq,
     return (int)out_len;
 }
 
-int omi_crypto_open(const omi_group *g, uint8_t originator, uint32_t seq,
+int omi_crypto_open(const omi_group *g, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap)
 {
     if (g == NULL || in == NULL || out == NULL) {
@@ -151,7 +157,7 @@ int omi_crypto_open(const omi_group *g, uint8_t originator, uint32_t seq,
     }
 
     uint8_t nonce[OMI_NONCE_BYTES];
-    build_nonce(originator, seq, nonce);
+    build_nonce(originator, session, seq, nonce);
 
     size_t out_len = 0;
     psa_status_t s = psa_aead_decrypt(kid, OMI_CCM_ALG, nonce, sizeof(nonce),

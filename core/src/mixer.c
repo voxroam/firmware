@@ -47,12 +47,30 @@ static void talker_release(omi_mixer_talker *t)
     t->idle_ticks = 0;
 }
 
-/* Return the talker for uid, claiming a free slot on first sight. NULL if the table is full. */
-static omi_mixer_talker *talker_for(omi_mixer *m, uint8_t uid)
+/* (Re-)prime a slot for a stream: fresh jitter buffer, nothing played yet. */
+static void talker_prime(omi_mixer_talker *t, uint8_t uid, uint16_t session)
+{
+    t->used = true;
+    t->uid = uid;
+    t->session = session;
+    t->started = false;
+    t->pushes = 0;
+    t->idle_ticks = 0;
+    omi_jitter_init(&t->jb);
+}
+
+/* Return the talker for uid, claiming a free slot on first sight. NULL if the table is full.
+ * A known uid arriving with a NEW session re-primes its slot (the sender rebooted: its seq
+ * restarted, so the locked playout position and the decoder's PLC state are both stale). */
+static omi_mixer_talker *talker_for(omi_mixer *m, uint8_t uid, uint16_t session)
 {
     omi_mixer_talker *free_slot = NULL;
     for (int i = 0; i < OMI_MIXER_MAX_TALKERS; i++) {
         if (m->talker[i].used && m->talker[i].uid == uid) {
+            if (m->talker[i].session != session) {
+                omi_opus_decoder_reset(m->talker[i].dec);
+                talker_prime(&m->talker[i], uid, session);
+            }
             return &m->talker[i];
         }
         if (!m->talker[i].used && free_slot == NULL) {
@@ -62,22 +80,17 @@ static omi_mixer_talker *talker_for(omi_mixer *m, uint8_t uid)
     if (free_slot == NULL) {
         return NULL;   /* table full — caller reports, does not merge into an occupied slot */
     }
-    free_slot->used = true;
-    free_slot->uid = uid;
-    free_slot->started = false;
-    free_slot->pushes = 0;
-    free_slot->idle_ticks = 0;
-    omi_jitter_init(&free_slot->jb);
+    talker_prime(free_slot, uid, session);
     return free_slot;
 }
 
-bool omi_mixer_push(omi_mixer *m, uint8_t originator, uint32_t seq,
+bool omi_mixer_push(omi_mixer *m, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *payload, uint8_t len)
 {
     if (m == NULL || payload == NULL) {
         return false;
     }
-    omi_mixer_talker *t = talker_for(m, originator);
+    omi_mixer_talker *t = talker_for(m, originator, session);
     if (t == NULL) {
         return false;
     }

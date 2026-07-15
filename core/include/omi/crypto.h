@@ -32,16 +32,18 @@ typedef struct {
  * (empty/NULL phrase, crypto failure). Never yields a default/zero key on error. */
 int omi_group_derive(const char *phrase, size_t phrase_len, omi_group *out);
 
-/* Seal (encrypt + authenticate) a payload. AEAD nonce = originator || seq, unique per
- * (key, originator, seq) — note this refines security.md's "nonce = seq": with one shared
- * group key across senders, the originator MUST be in the nonce or two nodes reusing a seq
- * would reuse a nonce. Writes ciphertext||tag to out. Returns len+OMI_AEAD_TAG_BYTES, <0 on error. */
-int omi_crypto_seal(const omi_group *g, uint8_t originator, uint32_t seq,
+/* Seal (encrypt + authenticate) a payload. AEAD nonce = originator || seq || session, unique
+ * per (key, originator, session, seq) — refines security.md's "nonce = seq" twice over: with
+ * one shared group key across senders the originator MUST be in the nonce, and with seq
+ * restarting at every boot the per-boot session MUST be in it too, or a rebooted node would
+ * reuse (key, nonce) pairs. Writes ciphertext||tag to out.
+ * Returns len+OMI_AEAD_TAG_BYTES, <0 on error. */
+int omi_crypto_seal(const omi_group *g, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *plaintext, size_t len, uint8_t *out, size_t out_cap);
 
 /* Open (verify + decrypt) ciphertext||tag. Returns plaintext length (>=0), or <0 on
  * authentication failure or error — a failed tag is the caller's signal to count and drop. */
-int omi_crypto_open(const omi_group *g, uint8_t originator, uint32_t seq,
+int omi_crypto_open(const omi_group *g, uint8_t originator, uint16_t session, uint32_t seq,
                     const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap);
 
 #endif /* OMI_CRYPTO_H */

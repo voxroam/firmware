@@ -28,6 +28,9 @@
 static const double LOSS_PROB    = 0.10;
 static const double REORDER_PROB = 0.10;
 
+/* One simulated sender, one boot — a fixed session id (a device picks a random one per boot). */
+#define DEMO_SESSION 0x0001u
+
 static uint32_t g_rng = 0x1234abcdu;
 
 static uint32_t xrand(void)
@@ -145,7 +148,8 @@ int main(int argc, char **argv)
         }
 
         uint8_t sealed[OMI_VOICE_MAX_PAYLOAD];
-        int slen = omi_crypto_seal(&group, 1, (uint32_t)f, opus, (size_t)bytes, sealed, sizeof(sealed));
+        int slen = omi_crypto_seal(&group, 1, DEMO_SESSION, (uint32_t)f, opus, (size_t)bytes,
+                                   sealed, sizeof(sealed));
         if (slen < 0) {
             fprintf(stderr, "error: seal failed at frame %zu\n", f);
             return 1;
@@ -155,6 +159,7 @@ int main(int argc, char **argv)
         memset(&vf, 0, sizeof(vf));
         vf.originator_id = 1;
         vf.sequence_num  = (uint32_t)f;
+        vf.session       = DEMO_SESSION;
         vf.ttl           = 1;
         vf.payload_len   = (uint8_t)slen;
         memcpy(vf.payload, sealed, (size_t)slen);
@@ -195,11 +200,11 @@ int main(int argc, char **argv)
             omi_voice_frame rx;
             if (omi_voice_frame_decode(pkts[i].wire, (size_t)pkts[i].wire_len, &rx) == 0) {
                 uint8_t plain[OMI_VOICE_MAX_PAYLOAD];
-                int plen = omi_crypto_open(&group, rx.originator_id, rx.sequence_num,
+                int plen = omi_crypto_open(&group, rx.originator_id, rx.session, rx.sequence_num,
                                            rx.payload, rx.payload_len, plain, sizeof(plain));
                 if (plen < 0) {
                     auth_fail++;  /* dropped AND counted — never accepted unverified */
-                } else if (omi_dedup_accept(&dedup, rx.originator_id, rx.sequence_num)) {
+                } else if (omi_dedup_accept(&dedup, rx.originator_id, rx.session, rx.sequence_num)) {
                     omi_jitter_push(&jb, rx.sequence_num, plain, (uint8_t)plen);
                 } else {
                     duplicates++;

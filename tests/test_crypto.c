@@ -27,11 +27,11 @@ int main(void)
         pt[i] = (uint8_t)(i * 3 + 5);
     }
     uint8_t ct[40 + OMI_AEAD_TAG_BYTES];
-    int n = omi_crypto_seal(&g1, 3, 100, pt, sizeof(pt), ct, sizeof(ct));
+    int n = omi_crypto_seal(&g1, 3, 0x1234, 100, pt, sizeof(pt), ct, sizeof(ct));
     CHECK(n == (int)sizeof(pt) + OMI_AEAD_TAG_BYTES);
 
     uint8_t out[40];
-    int m = omi_crypto_open(&g1, 3, 100, ct, (size_t)n, out, sizeof(out));
+    int m = omi_crypto_open(&g1, 3, 0x1234, 100, ct, (size_t)n, out, sizeof(out));
     CHECK(m == (int)sizeof(pt));
     CHECK(memcmp(out, pt, sizeof(pt)) == 0);
 
@@ -39,14 +39,22 @@ int main(void)
     uint8_t tampered[sizeof(ct)];
     memcpy(tampered, ct, sizeof(ct));
     tampered[0] ^= 0x01;
-    CHECK(omi_crypto_open(&g1, 3, 100, tampered, (size_t)n, out, sizeof(out)) < 0);
+    CHECK(omi_crypto_open(&g1, 3, 0x1234, 100, tampered, (size_t)n, out, sizeof(out)) < 0);
 
-    /* Wrong nonce (seq or originator) → auth failure. */
-    CHECK(omi_crypto_open(&g1, 3, 101, ct, (size_t)n, out, sizeof(out)) < 0);
-    CHECK(omi_crypto_open(&g1, 4, 100, ct, (size_t)n, out, sizeof(out)) < 0);
+    /* Wrong nonce (seq, originator, or session) → auth failure. */
+    CHECK(omi_crypto_open(&g1, 3, 0x1234, 101, ct, (size_t)n, out, sizeof(out)) < 0);
+    CHECK(omi_crypto_open(&g1, 4, 0x1234, 100, ct, (size_t)n, out, sizeof(out)) < 0);
+    CHECK(omi_crypto_open(&g1, 3, 0x1235, 100, ct, (size_t)n, out, sizeof(out)) < 0);
 
     /* Wrong group key → auth failure (rejects a stranger not in the group). */
-    CHECK(omi_crypto_open(&other, 3, 100, ct, (size_t)n, out, sizeof(out)) < 0);
+    CHECK(omi_crypto_open(&other, 3, 0x1234, 100, ct, (size_t)n, out, sizeof(out)) < 0);
+
+    /* The session is IN the nonce: the same (originator, seq) across two boots must not produce
+     * the same ciphertext — that reuse is exactly what a restarted seq would otherwise cause. */
+    uint8_t ct2[40 + OMI_AEAD_TAG_BYTES];
+    int n2 = omi_crypto_seal(&g1, 3, 0x9999, 100, pt, sizeof(pt), ct2, sizeof(ct2));
+    CHECK(n2 == n);
+    CHECK(memcmp(ct, ct2, (size_t)n) != 0);
 
     return TEST_RESULT();
 }

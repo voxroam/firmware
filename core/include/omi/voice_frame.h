@@ -14,13 +14,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define OMI_VOICE_HDR_LEN     7u   /* originator(1) + seq(4) + ttl(1) + payload_len(1) */
+#define OMI_VOICE_HDR_LEN     9u   /* originator(1) + seq(4) + session(2) + ttl(1) + payload_len(1) */
 #define OMI_VOICE_MAX_PAYLOAD 80u  /* ~20 ms Opus @ 16 kbps; fits ESP-NOW 250 B with headroom */
 #define OMI_VOICE_MAX_WIRE    (OMI_VOICE_HDR_LEN + OMI_VOICE_MAX_PAYLOAD)
 
 typedef struct {
     uint8_t  originator_id;   /* transmitting node */
-    uint32_t sequence_num;    /* per-originator, for dedup + AEAD nonce */
+    uint32_t sequence_num;    /* per-originator per-session, for dedup + AEAD nonce */
+    uint16_t session;         /* random per boot — reconnection after a reboot (the receiver's
+                               * dedup would otherwise mute a restarted sender until its fresh
+                               * seq re-passed the old high-water mark) AND AEAD nonce uniqueness
+                               * across boots (same key + restarted seq = nonce reuse without it) */
     uint8_t  ttl;             /* hop limit — decrement per relay, drop at 0 */
     uint8_t  payload_len;     /* Opus bytes in payload[] */
     uint8_t  payload[OMI_VOICE_MAX_PAYLOAD];

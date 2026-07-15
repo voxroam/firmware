@@ -91,15 +91,31 @@ Right-sized to authentication, not secrecy. Details finalize with the platform; 
    payload-vs-forgery-resistance tradeoff, adequate for this threat model. This is a chosen
    value, not a silent default; document the width where it is set.
 
-4. **Nonce = `originator_id` ‖ `sequence_num`.** The voice frame already carries both fields
-   (`README.md` → Corrected voice frame); combine them into the AEAD nonce. The originator is
-   **required**, not optional: with one *shared* group key across all senders, seq alone would
-   let two nodes that both send seq N reuse a nonce under the same key — which breaks CCM
-   (nonce reuse voids confidentiality *and* integrity). Including the originator makes the
-   nonce unique per (key, node, frame). At 20 ms/frame a 32-bit per-node counter lasts ~2.7
-   years of continuous transmit, so it does not roll within a session; on approaching rollover
-   the node **rekeys or signals**, it does not wrap silently. (Implemented in
-   `core/src/crypto.c` as a 12-byte nonce: `originator(1) ‖ seq_le(4) ‖ zero-pad`.)
+4. **Nonce = `originator_id` ‖ `sequence_num` ‖ `session`.** The voice frame carries all three
+   fields (`README.md` → Corrected voice frame); combine them into the AEAD nonce. Both
+   additions to the bare seq are **required**, not optional:
+   - The **originator**: with one *shared* group key across all senders, seq alone would let two
+     nodes that both send seq N reuse a nonce under the same key.
+   - The **session** (random per boot): seq restarts at 0 on every reboot, so a node that
+     rebooted would otherwise re-seal *new* audio under nonces it had already used with the same
+     key. The group key is derived from the binding phrase and therefore survives the reboot —
+     making this the realistic nonce-reuse path, not the 32-bit counter rolling (at 20 ms/frame
+     that takes ~2.7 years of continuous transmit; on approaching rollover the node **rekeys or
+     signals**, it does not wrap silently).
+
+   Nonce reuse breaks CCM — it voids confidentiality *and* integrity. With both fields the nonce
+   is unique per (key, node, boot, frame). (Implemented in `core/src/crypto.c` as a 12-byte
+   nonce: `originator(1) ‖ seq_le(4) ‖ session_le(2) ‖ zero-pad`.)
+
+   **The session is not a secret and not authentication.** It is a plaintext stream tag whose
+   only job is uniqueness; an attacker can read it and forge one, but cannot produce a valid tag
+   for it without the key. Its second job is liveness — see `core/include/omi/dedup.h`: a
+   changed session tells a receiver "this sender rebooted, its seq restarted" instead of the
+   receiver's replay window muting the node until seq climbed past the old high-water mark.
+   Adoption of a new session is gated on `OMI_DEDUP_SESSION_SWITCH` consecutive frames, which
+   **raises the cost of a cross-session replay without closing it** — an attacker who replays a
+   captured burst can still force a window reset and re-play that session. Closing that needs a
+   monotonic counter in NVS or a join handshake; neither is built (see Not covered, below).
 
 5. **Application-layer, over broadcast.** ESP-NOW's built-in AES-128-CCM covers **unicast
    encrypted peers only** (and a small peer cap); **broadcast frames are always sent
@@ -186,8 +202,11 @@ Consistent with the project rule — **no fallbacks, no silent default values**:
 - A packet that **fails authentication** (bad tag) is **dropped and accounted for** —
   surfaced as a rejected/unauthenticated counter — not silently ignored. A rising count is
   an injection attempt or a key mismatch, and must be observable.
-- A **replayed** sequence number (already-seen under the current key) is dropped by the
-  existing dedup path and likewise counted.
+- A **replayed** sequence number (already-seen in the sender's current session) is dropped by
+  the existing dedup path and likewise counted. **Honest limit:** the window is per
+  (originator, session), and a sender's session changes on every reboot — so replay protection
+  holds *within* a session but a sustained replay of `OMI_DEDUP_SESSION_SWITCH`+ consecutive
+  frames from a captured session can force a window reset. Documented, not solved (below).
 - A node that **cannot derive the key** (missing/invalid phrase) errors and signals its
   state — it does not join unauthenticated or assume a default key.
 
@@ -203,6 +222,10 @@ Consistent with the project rule — **no fallbacks, no silent default values**:
 
 - KDF iteration count vs. measured ESP32 join-time (10000 is a placeholder).
 - Key-rotation trigger and mechanism (nonce-rollover guard; optional periodic rekey).
+- **Cross-session replay.** The per-boot `session` makes a reboot recoverable and keeps nonces
+  unique, but a receiver has no way to tell a genuine new session from a replayed old one
+  beyond the consecutive-frame gate (see Nonce, above). A monotonic boot counter in NVS (a
+  session that must strictly increase) or a join handshake would close it; both are unbuilt.
 - Beacon/slot-map authentication (the control plane, not just voice payloads).
 - Provisioning AP credential — procedural mitigation accepted now (see Provisioning §3); a
   per-device AP password is deferred, revisit if a cleaner surfacing mechanism appears.
