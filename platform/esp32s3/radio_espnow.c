@@ -31,23 +31,25 @@ static const uint8_t BROADCAST_MAC[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 typedef struct {
     uint8_t data[ESPNOW_MAX_LEN];
     uint8_t len;
+    int8_t  rssi;    /* per-datagram receive strength (dBm) from the Wi-Fi RX metadata */
     int64_t rx_us;   /* arrival timestamp taken in the Wi-Fi RX callback (true, not drain time) */
 } rx_item_t;
 
 static QueueHandle_t s_rx_queue;
 static bool s_started;
 static int64_t s_last_rx_us;         /* arrival time of the most recently receive()'d datagram */
+static int s_last_rx_rssi;           /* RSSI (dBm) of the most recently receive()'d datagram */
 static volatile uint32_t s_rx_drops; /* frames dropped because the RX queue was full (overflow) */
 
 static void recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
-    (void)info;
     if (len <= 0 || len > ESPNOW_MAX_LEN) {
         return;
     }
     rx_item_t item;
     memcpy(item.data, data, (size_t)len);
     item.len = (uint8_t)len;
+    item.rssi = (int8_t)info->rx_ctrl->rssi;
     item.rx_us = esp_timer_get_time();   /* stamp at actual arrival, before queueing */
     /* Drop if full — unacked broadcast has no backpressure. Count the drop: RX-queue overflow
      * is the direct saturation signal the synthetic-load sweep measures. */
@@ -68,6 +70,13 @@ uint32_t omi_esp32s3_radio_rx_drops(void)
 int64_t omi_esp32s3_radio_last_rx_us(void)
 {
     return s_last_rx_us;
+}
+
+/* RSSI (dBm) of the datagram returned by the last receive() call. Device-specific measurement
+ * hook (not part of the portable omi_radio_port) feeding the per-talker link stats. */
+int omi_esp32s3_radio_last_rx_rssi(void)
+{
+    return s_last_rx_rssi;
 }
 
 static int broadcast(void *ctx, const uint8_t *data, size_t len)
@@ -92,6 +101,7 @@ static int receive(void *ctx, uint8_t *buf, size_t buf_cap)
     }
     memcpy(buf, item.data, item.len);
     s_last_rx_us = item.rx_us;
+    s_last_rx_rssi = item.rssi;
     return item.len;
 }
 

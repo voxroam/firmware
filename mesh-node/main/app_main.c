@@ -43,6 +43,7 @@
 #include "omi/voice_frame.h"
 #include "omi/dedup.h"
 #include "omi/mixer.h"          /* per-talker jitter buffer + decoder (wraps jitter_buffer.h) */
+#include "omi/link_stats.h"     /* per-talker LQ + RSSI (ELRS-style debug instrumentation) */
 #include "omi_port_esp32s3.h"
 #include "provisioning.h"
 
@@ -185,6 +186,12 @@ static void audio_task(void *arg)
     omi_dedup dedup;
     omi_dedup_init(&dedup);
 
+    /* Per-talker link quality + RSSI, fed on dedup-accepted voice frames only — beacons carry
+     * no sequence number, so a TX-gated peer (e.g. failed AEC) shows NO links line even while
+     * its beacons arrive: absence here means "no voice reaching us", by design. */
+    static omi_link_stats links;
+    omi_link_stats_init(&links);
+
     /* Off-stack (single audio task) — leaves the 64 KB stack for Opus's deep VAR_ARRAYS. */
     static int16_t mic[OMI_FRAME_SAMPLES];
     static int16_t ref[OMI_FRAME_SAMPLES];   /* AEC reference = the frame last played to the speaker */
@@ -287,6 +294,8 @@ static void audio_task(void *arg)
                                      rf.payload, rf.payload_len, plain, sizeof(plain));
             if (pl >= 0 && omi_dedup_accept(&dedup, rf.originator_id, rf.sequence_num)) {
                 st_rx_ok++;   /* true RX-good rate (pre-mix): sags below sent rate on loss */
+                omi_link_stats_on_frame(&links, rf.originator_id, rf.sequence_num,
+                                        omi_esp32s3_radio_last_rx_rssi(), (uint64_t)rx_us);
                 /* Route to the originator's own jitter buffer + decoder (claims a talker slot
                  * on first sight). Full table → dropped-and-reported inside the mixer. */
                 omi_mixer_push(mixer, rf.originator_id, rf.sequence_num, plain, (uint8_t)pl);
@@ -330,6 +339,22 @@ static void audio_task(void *arg)
                      (unsigned)g_br_frames, (unsigned)g_br_samples, (int)(g_duck * 100 / DUCK_UNITY),
                      omi_timesync_is_synced(&ts) ? "SYNC" : "unsync",
                      (long long)ts.offset_us);
+            /* Per-talker link line (ELRS-style LQ% + RSSI dBm), only while voice is arriving —
+             * active window 2 s matches the LQ window, so a vanished peer drops off after 2 s. */
+            omi_link_report lr[OMI_LINK_MAX_TALKERS];
+            int ln = omi_link_stats_report(&links, (uint64_t)now, 2000000, lr, OMI_LINK_MAX_TALKERS);
+            if (ln > 0) {
+                char lbuf[160];
+                int off = 0;
+                for (int i = 0; i < ln && off < (int)sizeof(lbuf) - 40; i++) {
+                    off += snprintf(&lbuf[off], sizeof(lbuf) - (size_t)off,
+                                    "%suid=%02X lq=%d%% rssi=%d dBm (avg %d)",
+                                    i ? " | " : "",
+                                    lr[i].originator, lr[i].lq_pct,
+                                    lr[i].rssi_last, lr[i].rssi_avg);
+                }
+                ESP_LOGI(TAG, "links: %s", lbuf);
+            }
             st_tx = st_dec = st_conceal = st_rx_ok = 0;
             mix_sum_us = 0; mix_ticks = 0; mix_max_us = 0;
             aec_sum_us = 0; aec_n = 0;

@@ -40,6 +40,10 @@ int64_t omi_esp32s3_radio_last_rx_us(void);
  * saturation signal for the synthetic multi-stream load sweep. */
 uint32_t omi_esp32s3_radio_rx_drops(void);
 
+/* RSSI (dBm) of the datagram from the last radio receive() — device-specific measurement hook
+ * feeding the per-talker link stats (omi/link_stats.h). Valid only after a receive() > 0. */
+int omi_esp32s3_radio_last_rx_rssi(void);
+
 /* Stage-B consumer-link bridge (I2S1 slave RX from the classic-ESP32 A2DP node). Outside the
  * portable omi/ports.h vtable — it is a second, device-specific audio input the playout tick
  * folds into the mesh mix (ducked, PRIO-gated). See bridge_in.c. */
