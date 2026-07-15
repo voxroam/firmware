@@ -11,6 +11,18 @@
 # BRINGUP-CHECKLIST.md), and the version is `git describe` of the tree the image was built from
 # (a `-dirty` suffix means it was built with uncommitted changes: reproducible only by luck).
 #
+# !! THE VERSION AND DATE CAN LIE — elf_sha CANNOT. !!
+# ESP-IDF computes PROJECT_VER (and the build date/time) at CMake CONFIGURE time and bakes them
+# into esp_app_desc.c. An incremental build that does not reconfigure keeps the OLD string, so a
+# board can report a clean commit while running modified code — observed 2026-07-15: a classic
+# built from a dirty tree reported `1bc2642` with no `-dirty`, and a `-D` flag rebuild kept a
+# stale timestamp. Consequences:
+#   - elf_sha is the hash of the actual linked image: it always changes when the code changes.
+#     Use it to answer "are these two boards running the same binary?".
+#   - fw= answers "which commit" only if the build reconfigured. For any image whose provenance
+#     matters (a handover unit, a bug report), `idf.py fullclean` first — that forces a
+#     reconfigure, so the version is recomputed and a dirty tree is honestly reported.
+#
 # Usage:
 #   board-id.sh [--port /dev/cu.XXXX]
 #
