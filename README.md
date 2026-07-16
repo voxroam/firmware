@@ -520,6 +520,20 @@ quality if software AEC on the main SoC proves insufficient.
   done). The intent is the ExpressLRS model — code is open, the official mark is controlled so
   "official" builds stay identifiable — but that is an intent, not a registration, and this line
   will say so until one exists.
+- **Other people's marks.** Cardo, Packtalk, Sena, Maxto, TBS, Crossfire, ExpressLRS and any
+  other product names here are **trademarks of their respective owners**. This project is **not
+  affiliated with, endorsed by, or sponsored by any of them.** They are named only to say what
+  this project is and is not — you cannot describe an open alternative to Cardo DMC without
+  naming Cardo DMC, and the ExpressLRS lineage is credit, not a claim of association.
+
+  Two rules follow, and they are the ones that keep this honest rather than merely legal:
+  **their names, never their logos or branding** — the word is what identifies the product; the
+  trade dress is theirs. And **claims about them stay factual and checkable.** Every comparison
+  here is architecture (a dedicated mesh radio vs. a Bluetooth group — verifiable from published
+  specs), never a performance number we have not measured ourselves. Where a plausible failure
+  mode is *unverified*, this repo says so rather than asserting it — see the Maxto note above.
+  That is a house rule about honesty; that it also happens to be the difference between a
+  comparison and a libel is a bonus, not the reason.
 
 **Regulatory reality — read before distributing hardware.** A 2.4 GHz transmitter you
 build for yourself is one thing; hardware or assembled units you *distribute* fall under
