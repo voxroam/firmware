@@ -73,7 +73,8 @@ bring-up and short-range tests.
 ## Antenna & placement (the free levers)
 
 - **External omni**, not a PCB antenna, and **not directional** — riders move relative to each
-  other, so a directional patch is useless. An ELRS-type 2.4 GHz dipole (~2–3 dBi) is right.
+  other, so a directional patch is useless. A **2.4 GHz dipole (~2–3 dBi) on U.FL** is right;
+  check the band, since 5.8 GHz parts share the same connector and look identical.
 - **High and clear** — top of the helmet or a top-case, above the rider's body, away from
   metal and the battery ground plane.
 - **Vertical** — a vertical omni radiates strongest toward the horizon (other riders). Laid

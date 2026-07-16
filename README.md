@@ -121,10 +121,9 @@ honesty rule we apply to our own numbers.
 
 The GPIO priority line (active-LOW) is a hardware flag from the consumer SoC to the mesh
 SoC: "nav prompt / phone call active, duck the intercom now." It bypasses the audio path,
-so ducking is deterministic and low-latency. This part of the original draft is sound and
-is retained.
+so ducking is deterministic and low-latency.
 
-### Audio path (the part missing from the original draft)
+### Audio path
 
 Speaker and mic sit centimeters apart in a hard reverberant helmet shell. Without echo
 cancellation the far end hears itself, and full-duplex operation feeds back. This is not
@@ -344,22 +343,22 @@ deliberate **long-press of the PTT button** — no app or cable. Manual-only (no
 into config, unlike ELRS's 1:1 model, since "no peers yet" is a normal mesh transient). See
 `security.md` → Provisioning.
 
-### Corrected voice frame
+### Voice frame
 
-The original draft used `opus_data[240]` — 240 bytes at 16 kbps is ~120 ms of audio per
-packet, which alone exceeds the latency budget the project is built around. Voice frames
-must be ~20 ms (~40–60 bytes). The frame also needs a hop-limit field, absent in the
-original, or relayed packets loop forever.
+**Payload is ~20 ms (~40–60 bytes), not 240.** 240 bytes at 16 kbps is ~120 ms of audio in one
+packet — that alone exceeds the latency budget this project is built around, before the radio,
+the jitter buffer or the codec have spent anything. **The `ttl` hop limit is not optional
+either:** without it, a relayed packet loops the mesh forever.
 
 ```c
 typedef struct __attribute__((packed)) {
     uint8_t  originator_id;   // transmitting node
     uint32_t sequence_num;    // for dedup; restarts at 0 each boot — hence `session`
     uint16_t session;         // random per boot: reconnect after a reboot + AEAD nonce
-                              // uniqueness across boots  (WAS MISSING)
-    uint8_t  ttl;             // hop limit — decrement per relay, drop at 0  (WAS MISSING)
+                              // uniqueness across boots
+    uint8_t  ttl;             // hop limit — decrement per relay, drop at 0
     uint8_t  payload_len;     // Opus/LC3 bytes following
-    uint8_t  opus_data[80];   // ~20 ms frame, not 120 ms  (WAS 240)
+    uint8_t  opus_data[80];   // ~20 ms frame — NOT 120 ms; see above
 } mesh_voice_packet_t;        // fits ESP-NOW 250-byte payload with headroom
 ```
 
@@ -495,8 +494,8 @@ nobody ever examined the dependency that actually conflicts with it.
 
 ## Hardware
 
-BOM and pin mapping finalize once the platform is locked. The original draft's prototype
-choices are reasonable for an ESP32-S3 build:
+BOM and pin mapping finalize once the platform is locked. Reasonable prototype choices for an
+ESP32-S3 build:
 
 - **Mic:** INMP441 (I2S MEMS)
 - **Amp:** MAX98357A (I2S class-D)
