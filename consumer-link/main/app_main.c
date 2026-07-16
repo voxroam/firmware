@@ -46,7 +46,7 @@ static char s_dev_name[DEV_NAME_MAX];
 
 #define OUT_RATE     16000
 
-/* consumer-side I2S master out + PRIO — pins per hardware/schematics/wiring-devkitc-digital.md
+/* consumer-side I2S master out + PRIO — pins per hardware/schematics/devkitc-digital/wiring.md
  * (WROOM GPIO26/25/27 → S3 I2S1 GPIO2/4/5; PRIO GPIO22 → S3 GPIO10). PRIO is ACTIVE-LOW: the S3
  * reads GPIO10 with an internal pull-up, so an absent/off WROOM reads high = "no phone audio". */
 #define BRIDGE_BCLK  GPIO_NUM_26

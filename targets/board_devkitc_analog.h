@@ -1,6 +1,6 @@
 /*
  * Board: ESP32-S3-DevKitC-1 (WROOM-1U) · analog mic (ES8388 codec + electret boom).
- * Pins mirror hardware/schematics/wiring-devkitc-analog.md.
+ * Pins mirror hardware/schematics/devkitc-analog/wiring.md.
  *
  * NOTE: this front-end needs an ES8388 codec backend (I2C register init + MCLK) that is NOT
  * yet implemented — platform/esp32s3/audio_i2s.c is the passive-I2S (digital) backend and

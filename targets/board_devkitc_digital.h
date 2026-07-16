@@ -1,6 +1,6 @@
 /*
  * Board: ESP32-S3-DevKitC-1 (WROOM-1U) · digital mic (INMP441 + MAX98357A).
- * Reference build. Pins mirror hardware/schematics/wiring-devkitc-digital.md.
+ * Reference build. Pins mirror hardware/schematics/devkitc-digital/wiring.md.
  *
  * Firmware consumes the Stage A audio pins today; the control/bridge pins document the full
  * map (matching the wiring diagram) for when those subsystems land.

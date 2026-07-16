@@ -1,7 +1,7 @@
 /*
  * Board: Seeed XIAO ESP32-S3 · digital mic (INMP441 + MAX98357A) · QT Py ESP32 Pico consumer.
  * Same firmware logic as devkitc-digital — only the pin numbers and LED type differ.
- * Pins mirror hardware/schematics/wiring-xiao-digital.md.
+ * Pins mirror hardware/schematics/xiao-digital/wiring.md.
  */
 #ifndef OMI_BOARD_XIAO_DIGITAL_H
 #define OMI_BOARD_XIAO_DIGITAL_H
