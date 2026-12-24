@@ -8,7 +8,7 @@
 # the same phrase onto ≥2 boards makes them derive the same group → they hear each other.
 #
 # Usage:
-#   bench-provision.sh --port /dev/cu.XXXX --phrase "open-mesh-bench-2026" [--flash-app]
+#   bench-provision.sh --port /dev/cu.XXXX --phrase "<your group phrase>" [--flash-app]
 #
 #   --flash-app   also flash the mesh-node app (bootloader + partition table + app) first;
 #                 otherwise only the NVS phrase is written (app assumed already flashed)

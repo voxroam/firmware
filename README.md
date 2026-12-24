@@ -32,10 +32,50 @@ you to the ELRS community for lighting the path.
 
 ## Status
 
-**Host firmware + on-target scaffold building; hardware bring-up pending boards.** Platform:
-**ESP32-S3** (committed). The portable core (mesh coordination, Opus, crypto) and the
-multi-node mesh simulator pass on the host; the S3 firmware (provisioning + peripheral
-backends) cross-compiles. See [`mesh-node/`](mesh-node/README.md).
+**Working two-node prototype, not a finished intercom. Looking for contributors.** Active
+development paused in 2026-07: the author currently has little time for it, and the
+repositories are published so others can carry the work forward — see
+[Picking this up](#picking-this-up).
+
+Platform: **ESP32-S3**. Two bench units carry full-duplex, AES-CCM-sealed Opus voice over
+ESP-NOW at a sustained 50 fps, with a multi-talker mixer, a phone (A2DP) bridge, and a
+measured 8-node CPU budget. **Not working: the echo canceller does not cancel real acoustic
+echo**, so open-mic full-duplex in a shared speaker/mic shell howls. TDMA slots, timesync and
+self-heal pass in host simulation only; they are not wired into the on-device mesh task.
+Nothing has been tested on more than two boards, in a helmet, or on the road.
+
+The itemised list — validated / works but rough / broken — is in
+[`mesh-node/README.md`](mesh-node/README.md#status). That list is the authority; where any
+other document in this repo reads more optimistically, it is stale.
+
+## Picking this up
+
+Contributions are welcome, and so are forks; the licences are meant for that. Replies to
+issues and pull requests may be slow. Anyone who wants to co-maintain the project, or take
+it over, can say so in an issue.
+
+Open work, most blocking first:
+
+1. **AEC on real echo.** Suspected cause is reference/echo time misalignment (~90 ms I2S
+   playback DMA against esp-sr `filter_length=2`). Measure the round-trip delay, then delay
+   the reference or cut the DMA depth. Single node, no second board needed. Note esp-sr's
+   canceller is linear: clipping from supply sag cannot be cancelled at all.
+2. **Wire timesync / TDMA slots / self-heal into the device.** Implemented and passing in
+   `host/mesh_sim.c`; the on-device mesh task only broadcasts presence beacons.
+3. **Test on 4–8 real boards.** CPU load at 8 nodes is measured with synthetic talkers;
+   channel behaviour, relay and self-heal at that size are untested.
+4. **Opus complexity versus node count.** Complexity 5 sounds better in a blind A/B but only
+   fits 2–4 nodes; the default is 0. Moving the mixer to core 0 may fit both — unmeasured.
+5. **Phone-audio ducking** release timing pumps between phrases; constants are first-fit.
+6. **Speaker output level** is capped low because the 5 V rail sags under the amplifier.
+   Meter the rail at the amp under dense audio before choosing between a bulk capacitor and
+   a stiffer supply (arithmetic in the hardware repo, `schematics/devkitc-digital/bom.md`).
+7. **Hardware:** only the `devkitc-digital` bench build exists. No PCB, no battery
+   measurement, no enclosure beyond a placeholder, no wind or SPL test.
+
+The esp-sr licence conflict and its GPLv3 §7 exception are explained in
+`LICENSE-EXCEPTION.txt`; building with `-DOMI_AEC=none` links no esp-sr. The name "Voxroam"
+is an unregistered mark.
 
 ---
 

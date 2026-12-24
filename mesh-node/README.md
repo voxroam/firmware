@@ -42,7 +42,9 @@ Works, but rough — usable, not finished:
   design carries a **source-side VAD in the frame** (and stops transmitting silence, saving
   airtime). Wire-format change, unbuilt.
 - **Speaker output is quiet.** `OMI_LIM_CEIL` is −23.5 dBFS because the 5 V rail sags under the
-  amp; the ceiling is a workaround, not a target. Needs the ≥220 µF bulk cap, then re-tune
+  amp; the ceiling is a workaround, not a target. A bulk cap fixes switching ripple, not sustained
+  sag; meter the rail at the amp under dense audio to tell which this is (hardware repo,
+  `schematics/devkitc-digital/bom.md`), fix the feed accordingly, then re-tune
   `OMI_LIM_CEIL`/`KNEE`/`OMI_SPK_GAIN_Q15`.
 - **+20 ms TX latency** from the AEC pipeline — the price of the 8-node CPU budget.
 - **The shipping codec setting is not the one that sounds best.** A blind A/B with a controlled

@@ -113,7 +113,7 @@ check the firmware build at the same time — neither needs the app to run:
 
 ```sh
 ./board-id.sh                  # or --port /dev/cu.XXXX if several are attached
-# mac=3c:0f:02:d7:ca:d0  fw=c60a06f  project=mesh-node
+# mac=aa:bb:cc:dd:ee:ff  fw=c60a06f  project=mesh-node
 ```
 
 It reads the MAC and the `esp_app_desc_t` straight from flash (app offset from
